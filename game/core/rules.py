@@ -1,0 +1,31 @@
+"""Every number that shapes play. All are placeholders until the game is designed."""
+
+CHUNK = 32  # chunk side, in cells; must be a power of two
+ACTIVE_RADIUS = 1  # chunks around the player's chunk that act every turn
+SIGHT = 8  # how far the player sees
+CHASE_RANGE = 12  # longest path a creature follows to the player
+CATCH_UP_STEPS = 64  # most steps a creature wanders while its chunk was frozen
+
+START = (16, 16)
+SAFE_START = 10  # no creature is generated this close to the start
+MAX_SPAWNS_PER_CHUNK = 3
+
+HIT_PERCENT = 75
+PLAYER_HP = 20
+PLAYER_DAMAGE = (2, 5)
+PLAYER_REGEN = 8  # turns per health point
+
+# One entry per kind of creature.
+KINDS = {
+    "goblin": {
+        "hp": 6,
+        "damage": (1, 3),
+        "regen": 20,  # turns per health point
+        "memory": 5,  # turns it keeps chasing after losing sight of the player
+    },
+}
+
+# CHASE_RANGE and SIGHT must stay inside the active area, whose edge is at
+# least this far from the player.
+assert max(SIGHT, CHASE_RANGE) < CHUNK * ACTIVE_RADIUS
+assert CHUNK & (CHUNK - 1) == 0

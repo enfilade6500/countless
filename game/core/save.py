@@ -1,0 +1,103 @@
+"""Save, load and copy a run. A save is one JSON file."""
+
+import json
+import os
+from base64 import b64decode, b64encode
+from pathlib import Path
+
+from .game import Game
+from .rng import Rng
+from .state import Chunk, Creature, Player, cell_index
+
+FORMAT = 1  # raise this when the layout below, or the fingerprint, changes
+
+
+class BadSave(ValueError):
+    """The file is not a save this version can read."""
+
+
+def to_dict(game: Game) -> dict:
+    p = game.player
+    return {
+        "format": FORMAT,
+        "fingerprint": game.fingerprint(),
+        "seed": game.seed,
+        "turn": game.turn,
+        "rng": game.rng.state,
+        "next_id": game.next_id,
+        "player": [p.x, p.y, p.hp, p.max_hp],
+        "last_events": game.last_events,
+        "chunks": [
+            {
+                "at": list(key),
+                "tiles": b64encode(chunk.tiles).decode(),
+                "seen": b64encode(chunk.seen).decode(),
+                "frozen_at": chunk.frozen_at,
+                "creatures": [c.as_list() for c in chunk.creatures_by_id()],
+            }
+            for key, chunk in sorted(game.chunks.items())
+        ],
+        "log": game.log,
+    }
+
+
+def from_dict(data: dict) -> Game:
+    found = data.get("format") if isinstance(data, dict) else None
+    if found != FORMAT:
+        raise BadSave(f"this version reads save format {FORMAT}, not {found!r}")
+    try:
+        game = _build(data)
+        same = game.fingerprint() == data["fingerprint"]
+    except (KeyError, TypeError, ValueError, IndexError) as error:
+        raise BadSave(f"the save is damaged: {error!r}") from error
+    if not same:
+        raise BadSave("the save is damaged: its contents do not match its fingerprint")
+    return game
+
+
+def _build(data: dict) -> Game:
+    game = Game.__new__(Game)
+    game.seed = data["seed"]
+    game.turn = data["turn"]
+    game.rng = Rng(data["rng"])
+    game.next_id = data["next_id"]
+    game.player = Player(*data["player"])
+    # Through JSON and back, so that a copy never shares these with the original.
+    game.last_events = json.loads(json.dumps(data["last_events"]))
+    game.log = [None if a is None else tuple(a) for a in data["log"]]
+    game.chunks = {}
+    for item in data["chunks"]:
+        key = tuple(item["at"])
+        chunk = Chunk(*key, b64decode(item["tiles"]), b64decode(item["seen"]))
+        chunk.frozen_at = item["frozen_at"]
+        for values in item["creatures"]:
+            creature = Creature(*values)
+            chunk.creatures[cell_index(creature.x, creature.y)] = creature
+        game.chunks[key] = chunk
+    game._reset_caches()
+    game._update_active(game.turn + 1)
+    game._look()
+    return game
+
+
+def copy(game: Game) -> Game:
+    """An independent copy, for branching a run."""
+    return from_dict(to_dict(game))
+
+
+def save(game: Game, path: str | Path) -> None:
+    """Write the whole file beside the old one, then swap, so a crash never leaves half a save."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps(to_dict(game), separators=(",", ":")), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def load(path: str | Path) -> Game:
+    text = Path(path).read_text(encoding="utf-8")
+    try:
+        data = json.loads(text)
+    except ValueError as error:
+        raise BadSave(f"{path} is not a save file") from error
+    return from_dict(data)

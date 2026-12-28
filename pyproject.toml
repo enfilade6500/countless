@@ -1,0 +1,25 @@
+[project]
+name = "countless"
+version = "0.1.0"
+description = "A headless-first, turn-based 2D open-world roguelike"
+requires-python = ">=3.11"
+dependencies = ["numpy>=2", "tcod>=19"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["game*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
