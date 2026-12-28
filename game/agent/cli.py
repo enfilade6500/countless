@@ -50,7 +50,11 @@ def _parser() -> argparse.ArgumentParser:
                      help='such as "move ne", "attack w", wait or "move e 5"')
     act.set_defaults(run=_act)
 
-    debug = commands.add_parser("debug", parents=[shared], help="teleport X Y | spawn KIND X Y | hp N")
+    debug = commands.add_parser(
+        "debug", parents=[shared],
+        help="teleport X Y | spawn KIND X Y [HP ALERT] | remove X Y | "
+             'tiles X Y "##..#" | reveal | forget | hp N | die',
+    )
     # REMAINDER, so that a negative coordinate is not taken for an option.
     debug.add_argument("words", nargs=argparse.REMAINDER, metavar="...")
     debug.set_defaults(run=_debug)

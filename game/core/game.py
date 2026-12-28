@@ -21,7 +21,7 @@ from .rules import (
     SIGHT,
     START,
 )
-from .state import DIRECTIONS, PLAYER_ID, WALL, Chunk, Creature, Player, cell_index
+from .state import DIRECTIONS, FLOOR, PLAYER_ID, WALL, Chunk, Creature, Player, cell_index
 
 _SHIFT = CHUNK.bit_length() - 1
 _STEPS = tuple(DIRECTIONS.values())
@@ -137,7 +137,16 @@ class Game:
 
         ("teleport", x, y)      the cell must be floor, with no creature on it
         ("spawn", kind, x, y)   the cell must be free and near the player
+        ("spawn", kind, x, y, hp, alert)   the same, hurt or already hunting
+        ("remove", x, y)        take away the creature there; it does not count as a death
+        ("tiles", x, y, row)    draw "#" walls and "." floor eastwards from (x, y), near the player
+        ("reveal",)             the player knows all chunks nearby
+        ("forget",)             the player knows only what is in sight, of the chunks nearby
         ("hp", n)               the player's health
+        ("die",)                kill the player; creatures ignore the dead, so the world runs undisturbed
+
+        Tiles that change out of sight change in the player's memory too, because
+        the game keeps which cells are known, not what they looked like.
         """
         match command:
             case ("teleport", int(x), int(y)):
@@ -145,21 +154,76 @@ class Game:
                 self._check_landing(x, y)
                 self._place_player(x, y, self.turn + 1)
             case ("spawn", str(kind), int(x), int(y)):
-                if kind not in KINDS:
-                    raise IllegalAction(f"no such creature: {kind!r}")
-                if not self.is_free(x, y):
-                    raise IllegalAction(f"({x}, {y}) is not a free cell near the player")
+                self._check_spawn(kind, x, y)
                 self._add_creature(kind, x, y)
+            case ("spawn", str(kind), int(x), int(y), int(hp), int(alert)):
+                self._check_spawn(kind, x, y)
+                if not 0 < hp <= KINDS[kind]["hp"]:
+                    raise IllegalAction(f"a {kind}'s hp must be from 1 to {KINDS[kind]['hp']}")
+                if not 0 <= alert <= KINDS[kind]["memory"] + 1:
+                    raise IllegalAction(f"a {kind}'s alert must be from 0 to {KINDS[kind]['memory'] + 1}")
+                self._add_creature(kind, x, y)
+                creature = self.creature_at(x, y)
+                creature.hp, creature.alert = hp, alert
+            case ("remove", int(x), int(y)):
+                key = (x >> _SHIFT, y >> _SHIFT)
+                if key not in self._active or self.creature_at(x, y) is None:
+                    raise IllegalAction(f"there is no creature at ({x}, {y}) near the player")
+                del self.chunks[key].creatures[cell_index(x, y)]
+                self._dirty.add(key)
+            case ("tiles", int(x), int(y), str(row)):
+                self._check_tiles(x, y, row)
+                self._draw_tiles(x, y, row)
+            case ("reveal",) | ("forget",):
+                for key, chunk in self._active.items():
+                    chunk.seen_grid[:] = command[0] == "reveal"
+                    self._dirty.add(key)
+                self._look()
             case ("hp", int(n)):
                 self._need_living_player()
                 if not 0 < n <= self.player.max_hp:
                     raise IllegalAction(f"hp must be from 1 to {self.player.max_hp}")
                 self.player.hp = n
+            case ("die",):
+                self._need_living_player()
+                self.player.hp = 0
             case _:
-                raise IllegalAction("debug commands are: teleport X Y, spawn KIND X Y, hp N")
+                raise IllegalAction(
+                    "debug commands are: teleport X Y, spawn KIND X Y [HP ALERT], remove X Y, "
+                    "tiles X Y ROW, reveal, forget, hp N, die"
+                )
         self.log.append(("debug", *command))
         self.last_events = [_event("debug", command=command)]
         return [dict(event) for event in self.last_events]
+
+    def _check_spawn(self, kind: str, x: int, y: int) -> None:
+        if kind not in KINDS:
+            raise IllegalAction(f"no such creature: {kind!r}")
+        if not self.is_free(x, y):
+            raise IllegalAction(f"({x}, {y}) is not a free cell near the player")
+
+    def _check_tiles(self, x: int, y: int, row: str) -> None:
+        """Refuse the whole row if any cell of it is impossible."""
+        if not row or set(row) - {"#", "."}:
+            raise IllegalAction(f'a row of tiles is made of "#" and ".", not {row!r}')
+        # The active area is a square, so a row lies inside it if both its ends do.
+        for end in (x, x + len(row) - 1):
+            if (end >> _SHIFT, y >> _SHIFT) not in self._active:
+                raise IllegalAction(f"({end}, {y}) is not near the player")
+        for at, tile in enumerate(row, x):
+            if tile == "#" and (at, y) == (self.player.x, self.player.y):
+                raise IllegalAction(f"the player is at ({at}, {y}), so it cannot become a wall")
+            if tile == "#" and self.creature_at(at, y):
+                raise IllegalAction(f"a creature stands at ({at}, {y}), so it cannot become a wall")
+
+    def _draw_tiles(self, x: int, y: int, row: str) -> None:
+        for at, tile in enumerate(row, x):
+            key = (at >> _SHIFT, y >> _SHIFT)
+            self.chunks[key].tiles[cell_index(at, y)] = WALL if tile == "#" else FLOOR
+            self._dirty.add(key)
+        # Walls decide both the ways to the player and what the player sees.
+        self._distances = None
+        self._look()
 
     def _check_landing(self, x: int, y: int) -> None:
         """Refuse a wall or an occupied cell, without generating or thawing anything."""
