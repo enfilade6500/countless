@@ -1,0 +1,127 @@
+"""What each key means, and what happens while one is held. Needs pygame's constants but no window."""
+
+import pygame as pg
+
+DIRECTION_KEYS = {
+    pg.K_UP: "n", pg.K_DOWN: "s", pg.K_LEFT: "w", pg.K_RIGHT: "e",
+    pg.K_k: "n", pg.K_j: "s", pg.K_h: "w", pg.K_l: "e",
+    pg.K_y: "nw", pg.K_u: "ne", pg.K_b: "sw", pg.K_n: "se",
+    pg.K_KP8: "n", pg.K_KP2: "s", pg.K_KP4: "w", pg.K_KP6: "e",
+    pg.K_KP7: "nw", pg.K_KP9: "ne", pg.K_KP1: "sw", pg.K_KP3: "se",
+    # The numpad's corners as they are on keyboards without one; fn + arrows on many laptops.
+    pg.K_HOME: "nw", pg.K_PAGEUP: "ne", pg.K_END: "sw", pg.K_PAGEDOWN: "se",
+}
+
+PLAY_HELP = [
+    ("Move", "arrows, numpad, or the keys above"),
+    ("Diagonals", "y u b n, or Home PgUp End PgDn"),
+    ("Attack", "move into a creature"),
+    ("Wait a turn", ".  space  numpad 5"),
+    ("Hold a key", "to repeat it; it stops at danger"),
+    ("Older messages", "mouse wheel, or [ and ]"),
+    ("Size", "+ and -"),
+    ("Help", "? or F1"),
+    ("Quit", "q (the run is always saved)"),
+]
+REPLAY_HELP = [
+    ("Play or pause", "space"),
+    ("One entry", "left and right"),
+    ("100 entries", "shift + left and right, or PgUp and PgDn"),
+    ("Start, end", "Home and End, or click the bar"),
+    ("Speed", "up and down"),
+    ("Full state", "f (also what the player cannot see)"),
+    ("Older messages", "mouse wheel, or [ and ]"),
+    ("Size", "+ and -"),
+    ("Help", "? or F1"),
+    ("Quit", "q"),
+]
+
+
+def play_command(key: int, text: str = "", mod: int = 0) -> tuple | None:
+    """The command for a key while playing: ("go", direction), ("wait",), ("new",) or a shared one."""
+    if mod & (pg.KMOD_CTRL | pg.KMOD_ALT | pg.KMOD_META):
+        return None  # a shortcut meant for the system must not cost a turn
+    if key in DIRECTION_KEYS:
+        return "go", DIRECTION_KEYS[key]
+    if key in (pg.K_SPACE, pg.K_KP5) or text == ".":
+        return ("wait",)
+    if key == pg.K_r:
+        return ("new",)
+    return _shared(key, text, mod)
+
+
+def replay_command(key: int, text: str = "", mod: int = 0) -> tuple | None:
+    """The command for a key while playing back: ("skip", entries), ("faster", steps) and so on."""
+    if mod & (pg.KMOD_CTRL | pg.KMOD_ALT | pg.KMOD_META):
+        return None
+    if key in (pg.K_LEFT, pg.K_RIGHT):
+        size = 100 if mod & pg.KMOD_SHIFT else 1
+        return "skip", size if key == pg.K_RIGHT else -size
+    fixed = {
+        pg.K_SPACE: ("toggle",), pg.K_f: ("full",),
+        pg.K_UP: ("faster", 1), pg.K_DOWN: ("faster", -1),
+        pg.K_PAGEUP: ("skip", -100), pg.K_PAGEDOWN: ("skip", 100),
+        pg.K_HOME: ("start",), pg.K_END: ("end",),
+    }
+    return fixed.get(key) or _shared(key, text, mod)
+
+
+def _shared(key: int, text: str, mod: int) -> tuple | None:
+    if key == pg.K_F1 or text == "?" or (key == pg.K_SLASH and mod & pg.KMOD_SHIFT):
+        return ("help",)
+    if key == pg.K_q:
+        return ("quit",)
+    if key == pg.K_ESCAPE:
+        return ("close",)
+    if text and text in "+=":
+        return "zoom", 1
+    if text == "-":
+        return "zoom", -1
+    if text in ("[", "]"):
+        return "scroll", 1 if text == "[" else -1
+    return None
+
+
+def intent(command: tuple, legal_actions: list[tuple]) -> tuple | None:
+    """The action a move key or a wait stands for, or None if it is not possible.
+
+    Going towards a creature attacks it. Which one applies is read from the legal actions.
+    """
+    wanted = [("wait",)] if command == ("wait",) else [("move", command[1]), ("attack", command[1])]
+    return next((action for action in wanted if action in legal_actions), None)
+
+
+def danger(before: dict, after: dict) -> bool:
+    """Whether a held key should stop repeating: something new is in sight, or it hurts."""
+    met = {c["id"] for c in before["creatures"]}
+    return after["hp"] < before["hp"] or any(c["id"] not in met for c in after["creatures"])
+
+
+class Held:
+    """The key being held. Repeats are asked for, never queued, so none are left over on release."""
+
+    DELAY, INTERVAL = 0.28, 0.06  # seconds
+
+    def __init__(self):
+        self.key: int | None = None
+        self.command: tuple | None = None
+        self._next = 0.0
+
+    def press(self, key: int, command: tuple, now: float) -> None:
+        self.key, self.command, self._next = key, command, now + self.DELAY
+
+    def release(self, key: int | None = None) -> None:
+        """Let go of this key, or of any."""
+        if key is None or key == self.key:
+            self.key = self.command = None
+
+    def wait(self, now: float) -> float | None:
+        """Seconds until the next repeat, or None if no key is held."""
+        return None if self.key is None else max(0.0, self._next - now)
+
+    def due(self, now: float) -> tuple | None:
+        """The command to repeat now, if it is time."""
+        if self.wait(now) != 0:
+            return None
+        self._next = now + self.INTERVAL
+        return self.command
