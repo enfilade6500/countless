@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from game.agent.cli import main
+from game.agent.cli import main, play_plan
 from game.agent.view import describe_all, parse_action
 from game.core import Game, IllegalAction, copy, load, observe, save
 from game.core.generate import _gates, generate
@@ -351,6 +351,14 @@ def test_events_in_words():
         "The goblin #4 notices you.",
         "The goblin #4 dies.",
     ]
+
+
+def test_a_plan_stops_when_a_hunter_comes_into_view():
+    # It has noticed the player already, so no "notice" event announces it.
+    game = arena((26, 16))
+    goblins(game)[0].alert = 6
+    _, stop = play_plan(game, [("wait",)] * 10)
+    assert "came into view" in stop
 
 
 def test_every_long_direction_name():

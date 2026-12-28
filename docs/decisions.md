@@ -49,11 +49,11 @@ Turns per second on one core of a shared cloud machine, CPython 3.13, from `pyth
 
 | Situation | Turns per second |
 | --- | --- |
-| Walking and fighting | 20,800 |
-| The same, with a fingerprint every turn | 11,400 |
-| The same, with the player's view every turn | 5,800 |
-| Hunted by 20 creatures, always moving | 10,800 |
-| Standing still, fingerprint every turn, 9 chunks explored | 19,900 |
-| The same, 1,089 chunks explored | 16,400 |
+| Walking and fighting | 20,000 |
+| The same, with a fingerprint every turn | 11,700 |
+| The same, with the player's view every turn | 5,900 |
+| Hunted by 20 creatures, always moving | 11,700 |
+| Standing still, fingerprint every turn, 9 chunks explored | 19,800 |
+| The same, 1,089 chunks explored | 16,900 |
 
 The proposal guessed 10,000. A bot that asks for the full view each turn gets about half that, so the view is the first thing to speed up if bots need more.

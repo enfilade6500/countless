@@ -17,7 +17,7 @@ python -m game play
 Or one command at a time, which suits an LLM:
 
 ```
-python -m game act "move n" "move ne" "attack e"
+python -m game act "move n" "move e 5"    # stops early if something happens
 python -m game view
 ```
 
