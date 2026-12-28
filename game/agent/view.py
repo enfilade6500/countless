@@ -1,14 +1,18 @@
 """Turns an observation into text. It never touches the game, so it cannot leak hidden state."""
 
+from game.core.game import IllegalAction
 from game.core.state import DIRECTIONS, PLAYER_ID
 
 
-def render(seen: dict, events: list[dict] | None = None) -> str:
-    """The whole view. `events` replaces the last turn's events, to cover several turns."""
-    lines = [f"Turn {seen['turn']}   HP {seen['hp']}/{seen['max_hp']}   Position {seen['x']},{seen['y']}"]
+def render(seen: dict, told: list[str] | None = None) -> str:
+    """The whole view. `told` replaces the last turn's events, to cover several turns."""
+    lines = [f"Turn {seen['turn']}   HP {seen['hp']}/{seen['max_hp']}   Position x={seen['x']} y={seen['y']}"]
     lines += _map(seen)
     lines.append("Nearby: " + (_nearby(seen) or "no creatures in sight"))
-    told = describe_all(seen["events"] if events is None else events)
+    if seen["alive"]:
+        lines.append("Clear steps: " + _clear_steps(seen))
+    if told is None:
+        told = describe_all(seen["events"])
     if told:
         lines.append("What happened:")
         lines += [f"  {line}" for line in told]
@@ -20,16 +24,58 @@ def render(seen: dict, events: list[dict] | None = None) -> str:
 
 
 def _map(seen: dict) -> list[str]:
+    """The map with its coordinates, without the unknown rows above and below, and a legend."""
     left, top = seen["map"]["left"], seen["map"]["top"]
     rows = [list(row) for row in seen["map"]["rows"]]
+    you = "@" if seen["alive"] else "%"
+    legend = {you: "you" if seen["alive"] else "your body"}
+    legend |= {"#": "wall", ".": "floor in sight", ",": "floor remembered", " ": "unknown"}
     for c in seen["creatures"]:
         row, column = c["y"] - top, c["x"] - left
         if 0 <= row < len(rows) and 0 <= column < len(rows[0]):
-            rows[row][column] = c["kind"][0]
-    rows[seen["y"] - top][seen["x"] - left] = "@" if seen["alive"] else "%"
-    side = "+" + "-" * len(rows[0]) + "+"
-    return [side, *("|" + "".join(row) + "|" for row in rows), side,
-            "@ you   # wall   . floor in sight   , floor remembered   blank unknown   north is up"]
+            rows[row][column] = glyph = c["kind"][0]
+            legend[glyph] = c["kind"]
+    rows[seen["y"] - top][seen["x"] - left] = you
+
+    known = [i for i, row in enumerate(rows) if any(glyph != " " for glyph in row)]
+    shown = range(known[0], known[-1] + 1)
+    margin = max(len(str(top + i)) for i in shown) + 1
+    lines = [_ruler(left, len(rows[0]), margin)]
+    lines += [f"{top + i:>{margin}}|{''.join(rows[i])}|" for i in shown]
+    drawn = {glyph for i in shown for glyph in rows[i]}
+    key = "   ".join(f"{'blank' if g == ' ' else g} {name}" for g, name in legend.items() if g in drawn)
+    lines += [key, "x grows east, y grows south"]
+    return lines
+
+
+def _ruler(left: int, width: int, margin: int) -> str:
+    """The x coordinate of every tenth column. The last digit stands over its column."""
+    line = [" "] * (margin + 1 + width)
+    for column in range(width):
+        x = left + column
+        label = str(x)
+        end = margin + 1 + column
+        if x % 10 == 0 and end - len(label) + 1 >= 0:
+            line[end - len(label) + 1 : end + 1] = label
+    return "x".rjust(margin) + "".join(line)[margin:].rstrip()
+
+
+def _clear_steps(seen: dict) -> str:
+    """How far one can walk each way over known floor. "+" means the unknown lies beyond."""
+    left, top, rows = seen["map"]["left"], seen["map"]["top"], seen["map"]["rows"]
+    taken = {(c["x"], c["y"]) for c in seen["creatures"]}
+    parts = []
+    for name, (dx, dy) in DIRECTIONS.items():
+        steps, x, y = 0, seen["x"] + dx, seen["y"] + dy
+        while True:
+            row, column = y - top, x - left
+            inside = 0 <= row < len(rows) and 0 <= column < len(rows[0])
+            glyph = rows[row][column] if inside else " "
+            if glyph in " #" or (x, y) in taken:
+                break
+            steps, x, y = steps + 1, x + dx, y + dy
+        parts.append(f"{name} {steps}{'+' if glyph == ' ' else ''}")
+    return ", ".join(parts)
 
 
 def _nearby(seen: dict) -> str:
@@ -86,12 +132,30 @@ def describe(event: dict) -> str | None:
     return None
 
 
-def parse_action(text: str) -> tuple:
-    """"move n" to ("move", "n"). Full direction names work too."""
-    words = text.lower().split()
-    if len(words) == 2:
-        words[1] = _LONG_NAMES.get(words[1].replace("-", ""), words[1])
-    return tuple(words)
+def parse_action(text: str) -> tuple[tuple, int]:
+    """The action and how often to repeat it: "move north 3" gives ("move", "n"), 3."""
+    match text.lower().split():
+        case ["wait"]:
+            return ("wait",), 1
+        case ["wait", count] if _is_count(count):
+            return ("wait",), int(count)
+        case ["move" | "attack" as verb, name] if _direction(name):
+            return (verb, _direction(name)), 1
+        case ["move" | "attack" as verb, name, count] if _direction(name) and _is_count(count):
+            return (verb, _direction(name)), int(count)
+    raise IllegalAction(
+        f'unknown action "{text}"; use "wait", "move DIR" or "attack DIR", each in quotes, '
+        f'with a repeat count if you like ("move e 5"). DIR is one of {" ".join(DIRECTIONS)}'
+    )
+
+
+def _is_count(word: str) -> bool:
+    return word.isascii() and word.isdigit() and 0 < int(word) <= 1000
+
+
+def _direction(name: str) -> str | None:
+    name = name.replace("-", "")
+    return name if name in DIRECTIONS else _LONG_NAMES.get(name)
 
 
 _LONG_NAMES = dict(zip(

@@ -1,7 +1,7 @@
 """The command line.
 
 python -m game new --seed 7             start a run
-python -m game act "move n" "attack e"  play one or more turns
+python -m game act "move n" "move e 5"  play turns; stops early if something happens
 python -m game view                     look again without playing
 python -m game debug teleport 40 12     change the state directly
 python -m game play                     play in a loop, one action per line
@@ -14,8 +14,9 @@ import sys
 from pathlib import Path
 
 from game.core import BadSave, Game, IllegalAction, load, observe, save
+from game.core.state import PLAYER_ID
 
-from .view import parse_action, render
+from .view import describe_all, parse_action, render
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -45,7 +46,8 @@ def _parser() -> argparse.ArgumentParser:
     commands.add_parser("view", parents=[shared], help="show the run").set_defaults(run=_view)
 
     act = commands.add_parser("act", parents=[shared], help="play turns")
-    act.add_argument("actions", nargs="+", metavar="ACTION", help='such as "move ne", "attack w" or wait')
+    act.add_argument("actions", nargs="+", metavar="ACTION",
+                     help='such as "move ne", "attack w", wait or "move e 5"')
     act.set_defaults(run=_act)
 
     debug = commands.add_parser("debug", parents=[shared], help="teleport X Y | spawn KIND X Y | hp N")
@@ -73,22 +75,57 @@ def _view(args) -> int:
 
 def _act(args) -> int:
     game = load(args.save)
-    events, played, problem = [], 0, None
-    for text in args.actions:
-        try:
-            game.step(parse_action(text))
-        except IllegalAction as error:
-            problem = f'Stopped at "{text}": {error}. Played {played} of {len(args.actions)}.'
-            break
-        played += 1
-        events += observe(game)["events"]
-    if played:
-        save(game, args.save)
-    print(render(observe(game), events))
-    if problem:
-        print(problem, file=sys.stderr)
-        return 1
+    # Read them all first, so a typo at the end does not leave half a plan played.
+    plan = [action for text in args.actions for action, count in [parse_action(text)] for _ in range(count)]
+    told, stop = play_plan(game, plan)
+    save(game, args.save)
+    print(render(observe(game), told))
+    if stop:
+        print(stop)
     return 0
+
+
+def play_plan(game: Game, plan: list[tuple]) -> tuple[list[str], str | None]:
+    """Play actions in order, stopping early if one is impossible or something unexpected happens.
+
+    Returns what happened, one line per event, and why it stopped. If not even
+    the first action was possible, that is an error.
+    """
+    told: list[str] = []
+    met = {c["id"] for c in observe(game)["creatures"]}
+    for played, action in enumerate(plan):
+        try:
+            game.step(action)
+        except IllegalAction as error:
+            if played == 0:
+                raise
+            return told, f"Stopped after {played} of {len(plan)}: {error}."
+        view = observe(game)
+        told += [f"Turn {view['turn']}: {line}" for line in describe_all(view["events"])]
+        surprise = _surprise(action, view, met)
+        if surprise and played + 1 < len(plan):
+            return told, f"Stopped after {played + 1} of {len(plan)}: {surprise}."
+        met |= {c["id"] for c in view["creatures"]}
+    return told, None
+
+
+def _surprise(action: tuple, view: dict, met: set[int]) -> str | None:
+    """A reason to think again before playing on."""
+    if not view["alive"]:
+        return "you died"
+    for event in view["events"]:
+        if event["type"] == "death":
+            return f"the {event['kind']} #{event['id']} died"
+    for creature in view["creatures"]:
+        if creature["id"] not in met:
+            return f"a {creature['kind']} #{creature['id']} came into view"
+    for event in view["events"]:
+        if event["type"] == "notice":
+            return f"the {event['kind']} #{event['id']} noticed you"
+        # While fighting, being hit back is expected.
+        if event["type"] == "attack" and event["target"] == PLAYER_ID and action[0] != "attack":
+            return f"the {event['kind']} #{event['id']} attacked you"
+    return None
 
 
 def _debug(args) -> int:
@@ -117,10 +154,13 @@ def _play(args) -> int:
         if line in ("quit", "q"):
             break
         try:
-            game.step(parse_action(line))
+            action, count = parse_action(line)
+            told, stop = play_plan(game, [action] * count)
         except IllegalAction as error:
             print(f"Not possible: {error}")
             continue
         save(game, args.save)
-        print(render(observe(game)))
+        print(render(observe(game), told))
+        if stop:
+            print(stop)
     return 0
