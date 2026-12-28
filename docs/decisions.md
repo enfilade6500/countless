@@ -10,7 +10,7 @@ What was decided for the simulation core, and why. Phase 1 of the design proposa
 
 **Accepting new replay results is a separate, deliberate step.** Almost any rule change alters fingerprints. `python -m tests.replays accept --reason "..."` records again and keeps the reason in the file, where review can see it.
 
-**Players see through `observe`.** It returns only what the player knows. The text view is drawn from that and is never given the game itself.
+**Players see through `observe`.** It returns only what the player knows. The text view is drawn from that and is never given the game itself. One small leak is accepted: creature numbers are given out as chunks are generated, so they hint at how many creatures exist.
 
 **Reachability is guaranteed when a chunk is generated.** Every floor cell in a chunk connects to its centre, and neighbouring chunks agree on one open gate in the edge they share. So the whole world is connected, and nothing needs checking each turn. A rule that lets anyone build or dig would have to revisit this.
 
@@ -31,7 +31,8 @@ The consequence is that nothing happens between frozen chunks: no migration, no 
 - **Creatures are stored in their chunk by cell**, so two can never share one.
 - **An illegal action raises an error, takes no turn and is not logged.** Moving into a creature is refused, not turned into an attack, so nobody attacks by accident. The viewer may offer that shortcut for a keyboard.
 - **`step(None)` runs the world without input.** The player stands still, and can still be attacked. It also works after the player's death.
-- **Saves carry a format number and are checked against their fingerprint when loaded.** Old formats are refused; there is no migration yet.
+- **Asking for several actions stops early** when a creature comes into view or notices the player, when the player is attacked while not fighting, or when something dies. This part of phase 5 came forward because the playtest showed plans walking on under attack.
+- **Saves carry a format number and are checked against their fingerprint when loaded.** The log is outside that check. Old formats are refused; there is no migration yet.
 
 ## Placeholders
 

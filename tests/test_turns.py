@@ -1,6 +1,7 @@
 import pytest
 
 from game.core import Game, IllegalAction, copy, observe
+from game.core.generate import generate
 from game.core.rules import ACTIVE_RADIUS, CHUNK, KINDS
 from game.core.state import DIRECTIONS, WALL, cell_index
 
@@ -190,14 +191,79 @@ def test_an_impossible_debug_command_changes_nothing(command):
     assert game.fingerprint() == before and game.log == []
 
 
-def test_teleport_into_a_wall_is_refused_and_onto_a_creature_lands_beside_it():
+def unchanged_by(game: Game, *command) -> bool:
+    before = game.fingerprint(), sorted(game.chunks), sorted(game._active), len(game.log)
+    with pytest.raises(IllegalAction):
+        game.debug(*command)
+    return before == (game.fingerprint(), sorted(game.chunks), sorted(game._active), len(game.log))
+
+
+def test_teleport_into_a_wall_or_onto_a_creature_is_refused_and_changes_nothing():
     game, _ = beside_goblin()
     wall = next((x, y) for y in range(32) for x in range(32) if game.tile(x, y) == WALL)
-    before = game.fingerprint()
-    with pytest.raises(IllegalAction, match="wall"):
-        game.debug("teleport", *wall)
-    assert game.fingerprint() == before
+    assert unchanged_by(game, "teleport", *wall)
     goblin = next(c for c in game.chunks[0, 0].creatures.values() if c.id == game.next_id - 1)
-    game.debug("teleport", goblin.x, goblin.y)
-    assert max(abs(game.player.x - goblin.x), abs(game.player.y - goblin.y)) == 1
-    assert_valid(game)
+    at = goblin.x, goblin.y
+    assert unchanged_by(game, "teleport", *at)
+    # The same in a frozen chunk, and in one that does not exist yet.
+    game.debug("teleport", 16 + 32 * 10, 16)
+    assert unchanged_by(game, "teleport", *at)
+    _, spawns = next(g for cx in range(50, 90) if (g := generate(1, cx, 0))[1])
+    assert unchanged_by(game, "teleport", *spawns[0][1:])
+
+
+def test_a_thawing_creature_never_lands_on_the_player():
+    game = Game(1)
+    for y in range(12, 21):
+        for x in range(12, 21):
+            if game.is_free(x, y):
+                game.debug("spawn", "goblin", x, y)
+    for _ in range(25):
+        game.debug("teleport", 16 + 32 * 10, 16)
+        game.debug("hp", 20)
+        game.step(None)
+        if game.creature_at(16, 16) is None:
+            game.debug("teleport", 16, 16)
+            assert_valid(game)
+
+
+# ---- chasing ----------------------------------------------------------------
+
+
+def test_a_blocked_hunter_does_not_shuffle_to_and_fro():
+    # A corridor: the first goblin fills it, so the second can only wait.
+    game = Game(1)
+    chunk = game.chunks[0, 0]
+    for y in range(12, 21):
+        for x in range(12, 24):
+            chunk.tiles[cell_index(x, y)] = WALL if y != 16 or x < 16 else 1
+            chunk.creatures.pop(cell_index(x, y), None)
+    # Room to shuffle sideways, but nowhere from which to get closer.
+    chunk.tiles[cell_index(19, 17)] = chunk.tiles[cell_index(18, 17)] = 1
+    game._look()
+    game.debug("spawn", "goblin", 17, 16)
+    game.debug("spawn", "goblin", 19, 16)
+    second = game.creature_at(19, 16)
+    places = []
+    for _ in range(10):
+        game.debug("hp", 20)
+        game.step(None)
+        places.append((second.x, second.y))
+    assert len(set(places[2:])) == 1, places
+
+
+def test_a_goblin_keeps_chasing_for_as_long_as_its_memory(monkeypatch):
+    game = Game(1)
+    game.debug("spawn", "goblin", *next(
+        (x, y) for y in range(8, 25) for x in range(8, 25)
+        if game.is_free(x, y) and game.sees(x, y) and max(abs(x - 16), abs(y - 16)) == 5
+    ))
+    goblin = max((c for c in game.chunks[0, 0].creatures.values()), key=lambda c: c.id)
+    game.step(None)
+    assert goblin.alert
+    chases = []
+    monkeypatch.setattr(game.__class__, "sees", lambda *_: False)
+    monkeypatch.setattr(game.__class__, "_chase", lambda self, c: chases.append(c.id) or True)
+    for _ in range(12):
+        game.step(None)
+    assert chases.count(goblin.id) == KINDS["goblin"]["memory"]

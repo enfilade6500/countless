@@ -26,7 +26,7 @@ def to_dict(game: Game) -> dict:
         "rng": game.rng.state,
         "next_id": game.next_id,
         "player": [p.x, p.y, p.hp, p.max_hp],
-        "last_events": game.last_events,
+        "last_events": [dict(event) for event in game.last_events],
         "chunks": [
             {
                 "at": list(key),
@@ -37,7 +37,7 @@ def to_dict(game: Game) -> dict:
             }
             for key, chunk in sorted(game.chunks.items())
         ],
-        "log": game.log,
+        "log": list(game.log),
     }
 
 
@@ -62,8 +62,11 @@ def _build(data: dict) -> Game:
     game.rng = Rng(data["rng"])
     game.next_id = data["next_id"]
     game.player = Player(*data["player"])
-    # Through JSON and back, so that a copy never shares these with the original.
-    game.last_events = json.loads(json.dumps(data["last_events"]))
+    # JSON turns tuples into lists, so turn them back.
+    game.last_events = [
+        {k: tuple(v) if isinstance(v, list) else v for k, v in event.items()}
+        for event in data["last_events"]
+    ]
     game.log = [None if a is None else tuple(a) for a in data["log"]]
     game.chunks = {}
     for item in data["chunks"]:
@@ -95,9 +98,8 @@ def save(game: Game, path: str | Path) -> None:
 
 
 def load(path: str | Path) -> Game:
-    text = Path(path).read_text(encoding="utf-8")
     try:
-        data = json.loads(text)
-    except ValueError as error:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except ValueError as error:  # not JSON, or not even text
         raise BadSave(f"{path} is not a save file") from error
     return from_dict(data)

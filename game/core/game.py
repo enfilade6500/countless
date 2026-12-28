@@ -79,7 +79,7 @@ class Game:
             dx, dy = DIRECTIONS[action[1]]
             x, y = player.x + dx, player.y + dy
             if action[0] == "move":
-                events.append(_event("move", id=PLAYER_ID, start=[player.x, player.y], end=[x, y]))
+                events.append(_event("move", id=PLAYER_ID, start=(player.x, player.y), end=(x, y)))
                 self._place_player(x, y, self.turn)
             else:
                 self._player_attacks(self.creature_at(x, y))
@@ -90,7 +90,8 @@ class Game:
 
         if player.alive and self.turn % PLAYER_REGEN == 0 and player.hp < player.max_hp:
             player.hp += 1
-        return events
+        # Copies, so that a caller who edits them cannot change the game.
+        return [dict(event) for event in events]
 
     def legal_actions(self) -> list[tuple]:
         """Every action `step` would accept from the player now."""
@@ -134,21 +135,14 @@ class Game:
     def debug(self, *command) -> list[dict]:
         """Change the state directly, for tests. Takes no turn, but is logged like one.
 
-        ("teleport", x, y)      to that cell, or the nearest free one if occupied
+        ("teleport", x, y)      the cell must be floor, with no creature on it
         ("spawn", kind, x, y)   the cell must be free and near the player
         ("hp", n)               the player's health
         """
         match command:
             case ("teleport", int(x), int(y)):
                 self._need_living_player()
-                key = (x >> _SHIFT, y >> _SHIFT)
-                chunk = self.chunks.get(key)
-                tiles = chunk.tiles if chunk else generate(self.seed, *key)[0]
-                if tiles[cell_index(x, y)] == WALL:
-                    raise IllegalAction(f"({x}, {y}) is a wall")
-                self._update_active(self.turn + 1, key)
-                if (x, y) != (self.player.x, self.player.y):
-                    x, y = self._nearest_free(x, y)
+                self._check_landing(x, y)
                 self._place_player(x, y, self.turn + 1)
             case ("spawn", str(kind), int(x), int(y)):
                 if kind not in KINDS:
@@ -156,27 +150,34 @@ class Game:
                 if not self.is_free(x, y):
                     raise IllegalAction(f"({x}, {y}) is not a free cell near the player")
                 self._add_creature(kind, x, y)
-            case ("hp", int(n)) if 0 < n <= self.player.max_hp:
+            case ("hp", int(n)):
                 self._need_living_player()
+                if not 0 < n <= self.player.max_hp:
+                    raise IllegalAction(f"hp must be from 1 to {self.player.max_hp}")
                 self.player.hp = n
             case _:
-                raise IllegalAction(f"not a debug command: {command!r}")
+                raise IllegalAction("debug commands are: teleport X Y, spawn KIND X Y, hp N")
         self.log.append(("debug", *command))
-        self.last_events = [_event("debug", command=list(command))]
-        return self.last_events
+        self.last_events = [_event("debug", command=command)]
+        return [dict(event) for event in self.last_events]
+
+    def _check_landing(self, x: int, y: int) -> None:
+        """Refuse a wall or an occupied cell, without generating or thawing anything."""
+        key = (x >> _SHIFT, y >> _SHIFT)
+        chunk = self.chunks.get(key)
+        if chunk is not None:
+            tiles, occupied = chunk.tiles, cell_index(x, y) in chunk.creatures
+        else:
+            tiles, spawns = generate(self.seed, *key)
+            occupied = any((x, y) == (sx, sy) for _, sx, sy in spawns)
+        if tiles[cell_index(x, y)] == WALL:
+            raise IllegalAction(f"({x}, {y}) is a wall")
+        if occupied:
+            raise IllegalAction(f"a creature stands at ({x}, {y})")
 
     def _need_living_player(self) -> None:
         if not self.player.alive:
             raise IllegalAction("the player is dead")
-
-    def _nearest_free(self, x: int, y: int) -> tuple[int, int]:
-        """The closest free active cell, by rings outward."""
-        for r in range(CHUNK):
-            for ny in range(y - r, y + r + 1):
-                for nx in range(x - r, x + r + 1):
-                    if max(abs(nx - x), abs(ny - y)) == r and self.is_free(nx, ny):
-                        return nx, ny
-        raise IllegalAction(f"no free cell near ({x}, {y})")
 
     # ---- reading the world ---------------------------------------------
 
@@ -234,9 +235,9 @@ class Game:
         if self.player.alive and self.sees(creature.x, creature.y):
             if creature.alert == 0:
                 self.last_events.append(
-                    _event("notice", id=creature.id, kind=creature.kind, at=[creature.x, creature.y])
+                    _event("notice", id=creature.id, kind=creature.kind, at=(creature.x, creature.y))
                 )
-            self._set_alert(creature, kind["memory"])
+            self._set_alert(creature, kind["memory"] + 1)  # one is used up each turn out of sight
         elif creature.alert:
             self._set_alert(creature, creature.alert - 1 if self.player.alive else 0)
 
@@ -267,17 +268,29 @@ class Game:
         best = distance[here]
         if best < 0:
             return False
-        target = None
-        for dx, dy in _STEPS:
-            d = distance[here + dy * _CHASE_SIDE + dx]
-            # A cell at the same distance is accepted only when nothing is closer,
-            # which lets creatures spread around one that is in the way.
-            better = 0 <= d and (d < best or (d == best and target is None))
-            if better and self.is_free(creature.x + dx, creature.y + dy):
-                best, target = d, (creature.x + dx, creature.y + dy)
-        if target:
-            self._move_creature(creature, *target)
+        closer = self._step_closer(creature.x, creature.y, here, distance)
+        if closer is None:
+            # Something is in the way. Step aside, but only to where a closer cell
+            # is free; otherwise wait, rather than shuffle to and fro.
+            for dx, dy in _STEPS:
+                x, y, there = creature.x + dx, creature.y + dy, here + dy * _CHASE_SIDE + dx
+                if (
+                    distance[there] == best
+                    and self.is_free(x, y)
+                    and self._step_closer(x, y, there, distance) is not None
+                ):
+                    closer = x, y
+                    break
+        if closer is not None:
+            self._move_creature(creature, *closer)
         return True
+
+    def _step_closer(self, x: int, y: int, here: int, distance: list[int]) -> tuple[int, int] | None:
+        """A free neighbour of (x, y) that is nearer to the player. `here` is its place in the map."""
+        for dx, dy in _STEPS:
+            if 0 <= distance[here + dy * _CHASE_SIDE + dx] < distance[here] and self.is_free(x + dx, y + dy):
+                return x + dx, y + dy
+        return None
 
     def _distances_to_player(self) -> list[int]:
         """Steps to the player from each cell within CHASE_RANGE, or -1.
@@ -317,7 +330,7 @@ class Game:
         self.last_events.append(
             _event(
                 "move", id=creature.id, kind=creature.kind,
-                start=[creature.x, creature.y], end=[x, y],
+                start=(creature.x, creature.y), end=(x, y),
                 seen=self.sees(creature.x, creature.y) or self.sees(x, y),
             )
         )
@@ -349,12 +362,12 @@ class Game:
         self._dirty.add(key)
         self.last_events.append(
             _event("attack", id=PLAYER_ID, target=target.id, target_kind=target.kind,
-                   at=[target.x, target.y], damage=damage)
+                   at=(target.x, target.y), damage=damage)
         )
         if target.hp <= 0:
             del self.chunks[key].creatures[cell_index(target.x, target.y)]
             self.last_events.append(
-                _event("death", id=target.id, kind=target.kind, at=[target.x, target.y])
+                _event("death", id=target.id, kind=target.kind, at=(target.x, target.y))
             )
 
     def _creature_attacks(self, creature: Creature) -> None:
@@ -363,11 +376,11 @@ class Game:
         player.hp = max(0, player.hp - damage)
         self.last_events.append(
             _event("attack", id=creature.id, kind=creature.kind, target=PLAYER_ID,
-                   at=[player.x, player.y], damage=damage)
+                   at=(player.x, player.y), damage=damage)
         )
         if not player.alive:
             self.last_events.append(
-                _event("death", id=PLAYER_ID, at=[player.x, player.y], killer=creature.kind)
+                _event("death", id=PLAYER_ID, at=(player.x, player.y), killer=creature.kind)
             )
 
     # ---- active and frozen chunks --------------------------------------
@@ -381,10 +394,9 @@ class Game:
         self._update_active(coming)
         self._look()
 
-    def _update_active(self, coming: int, centre: tuple[int, int] | None = None) -> None:
+    def _update_active(self, coming: int) -> None:
         """Make the chunks around the player active: generate new ones, freeze and thaw others."""
-        if centre is None:
-            centre = (self.player.x >> _SHIFT, self.player.y >> _SHIFT)
+        centre = (self.player.x >> _SHIFT, self.player.y >> _SHIFT)
         if centre == self._centre:
             return
         self._centre = centre

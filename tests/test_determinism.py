@@ -1,3 +1,4 @@
+import json
 import os
 import subprocess
 import sys
@@ -10,7 +11,7 @@ from game.core.replay import apply, checkpoints
 from game.core.save import BadSave, from_dict, to_dict
 
 from .bots import RandomBot, WalkerBot
-from .replays import RECIPES, first_difference, read
+from .replays import RECIPES, first_difference, read, record
 
 ROOT = Path(__file__).parent.parent
 
@@ -161,9 +162,27 @@ def test_damaged_and_unknown_saves_are_refused(tmp_path):
         from_dict({**data, "format": 999})
     with pytest.raises(BadSave, match="damaged"):
         from_dict({k: v for k, v in data.items() if k != "player"})
-    (tmp_path / "x.json").write_text("not json")
-    with pytest.raises(BadSave):
-        load(tmp_path / "x.json")
+    for content in (b"not json", b"\xff\xfe"):
+        (tmp_path / "x.json").write_bytes(content)
+        with pytest.raises(BadSave, match="not a save"):
+            load(tmp_path / "x.json")
+
+
+def test_nothing_handed_out_shares_memory_with_the_game():
+    game = played(11, 60)
+    snapshot = to_dict(game)
+    expected = game.fingerprint()
+    view = observe(game)
+    for event in [*view["events"], *snapshot["last_events"]]:
+        event.clear()
+    snapshot["log"].clear()
+    assert game.fingerprint() == expected and len(game.log) == 60
+    events = game.step(None)
+    expected = game.fingerprint()
+    events.append({"type": "x"})
+    events[0]["type"] = "changed"
+    assert game.fingerprint() == expected
+    assert all(not isinstance(v, (list, dict)) for e in game.last_events for v in e.values())
 
 
 @pytest.mark.parametrize("name", RECIPES)
@@ -176,9 +195,9 @@ def test_regression_replay(name):
 
 
 def test_a_replay_that_goes_wrong_is_reported():
-    stored = read("walker")
-    stored["checkpoints"][3][1] = "0" * 32
-    assert first_difference(stored) == "differs between log entries 300 and 400"
+    stored = json.loads(json.dumps(record(RECIPES["debug_commands"])))
+    stored["checkpoints"][2][1] = "0" * 32
+    assert first_difference(stored) == "differs between log entries 200 and 300"
     stored["log"][0] = ["attack", "n"]
     assert "cannot be played" in first_difference(stored)
 
