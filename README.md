@@ -2,7 +2,7 @@
 
 A turn-based 2D open-world roguelike in Python whose rules run with no window open, so a person, a script and an LLM can all drive the same game.
 
-Phase 1 is done: a world without edges, a player, one kind of creature, save and load, exact replays, and a text view. The setting, goals and most of the content are still to be designed.
+So far there is a world without edges, a player, one kind of creature, save and load, exact replays, a text view and a window. The setting, goals and most of the content are still to be designed.
 
 ## Play it
 
@@ -20,6 +20,17 @@ Or one command at a time, which suits an LLM:
 python -m game act "move n" "move e 5"    # stops early if something happens
 python -m game view
 ```
+
+## Play it in a window
+
+```
+pip install -e ".[view]"
+python -m game.view                         # carry on with saves/run.json, or start a run
+python -m game.view play --seed 7 --save saves/mine.json
+python -m game.view replay saves/run.json   # watch a run again; also takes tests/replays/*.json
+```
+
+Move with the arrows, the numpad or `h j k l`, and diagonally with `y u b n`. Press `?` for all keys. The run is the same file the text commands use, so you can take over from an LLM, or watch it play while the window is open.
 
 ## Use it from code
 

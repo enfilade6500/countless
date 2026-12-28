@@ -7,7 +7,7 @@ A turn-based 2D open-world roguelike in Python. The rules run with no window, so
 ```
 game/core/    rules, world, generation, the turn step. Depends on nothing else here
 game/agent/   text view and command line
-game/view/    pygame-ce window (phase 2, not built)
+game/view/    pygame-ce window: play with the keyboard, play recordings back
 game/testkit/ scenarios, consistency checker, bots, batches, reports, benchmark
 scenarios/    situations drawn as text, for the test kit
 tests/        tests, regression replays
@@ -23,6 +23,8 @@ python -m tests.replays check        regression replays alone
 python -m game.testkit --help        play with nobody at the keyboard; see below
 python -m game.testkit bench         turns per second
 python -m game new --seed 7          play; see python -m game --help
+python -m game.view                  play the same run in a window
+python -m game.view replay FILE      play back a save or a tests/replays file
 ```
 
 ## Rules for the core
@@ -37,6 +39,12 @@ python -m game new --seed 7          play; see python -m game --help
 - Path-finding is the easiest way to lose speed. Use the shared distance map, not a search per creature.
 - Players of any kind, bots and LLMs included, decide from `observe(game)`, never from the full state.
 - Numbers that shape play live in `rules.py`.
+
+## Rules for the viewer
+
+- It holds no rules. Playing, it draws from `observe` alone and acts through `Game.step`.
+- `session`, `playback` and `layout` must not import pygame. Put decisions there or in `keys`, and test them without a window.
+- Check a change to the look by painting to a file (`SDL_VIDEODRIVER=dummy`) at 640 x 480 and 1920 x 1080.
 
 ## When a feature is finished
 
