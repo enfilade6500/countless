@@ -1,11 +1,13 @@
+import json
+
 import pytest
 
-from game.core import Game, IllegalAction, copy, observe
+from game.core import Game, IllegalAction, copy, replay
 from game.core.generate import generate
-from game.core.rules import ACTIVE_RADIUS, CHUNK, KINDS
+from game.core.rules import KINDS
 from game.core.state import DIRECTIONS, WALL, cell_index
-
-from .bots import RandomBot, WalkerBot
+from game.testkit import check
+from game.testkit.batch import Job, play
 
 
 def free_direction(game: Game) -> str:
@@ -22,30 +24,14 @@ def beside_goblin(seed: int = 1) -> tuple[Game, str]:
 
 
 def assert_valid(game: Game) -> None:
-    ids = set()
-    for key, chunk in game.chunks.items():
-        active = max(abs(key[0] - (game.player.x // CHUNK)), abs(key[1] - (game.player.y // CHUNK)))
-        assert (chunk.frozen_at is None) == (active <= ACTIVE_RADIUS)
-        for index, creature in chunk.creatures.items():
-            assert (creature.x // CHUNK, creature.y // CHUNK) == key
-            assert index == cell_index(creature.x, creature.y)
-            assert chunk.tiles[index] != WALL
-            assert 0 < creature.hp <= KINDS[creature.kind]["hp"]
-            assert creature.id not in ids
-            ids.add(creature.id)
-            if game.player.alive:
-                assert (creature.x, creature.y) != (game.player.x, game.player.y)
-    assert game.tile(game.player.x, game.player.y) != WALL
-    assert 0 <= game.player.hp <= game.player.max_hp
+    assert check(game, thorough=True) == []
 
 
 @pytest.mark.parametrize("seed", range(12))
-@pytest.mark.parametrize("bot", [RandomBot, WalkerBot])
-def test_the_world_stays_valid_every_turn(seed, bot):
-    game, choose = Game(seed), bot(seed)
-    for _ in range(400):
-        game.step(choose(observe(game)))
-        assert_valid(game)
+@pytest.mark.parametrize("bot", ["random", "walker", "explorer"])
+def test_the_world_stays_valid_every_turn(seed, bot, tmp_path):
+    result = play(Job(seed, bot, turns=400, folder=tmp_path))
+    assert result.failure is None
 
 
 @pytest.mark.parametrize("action", [
@@ -182,6 +168,12 @@ def test_time_away_does_not_shift_the_main_random_sequence():
 @pytest.mark.parametrize("command", [
     (), ("fly",), ("hp", 0), ("hp", 999), ("hp", "5"), ("teleport", 1), ("spawn", "dragon", 16, 16),
     ("spawn", "goblin", 16, 16), ("spawn", "goblin", 9999, 9999),
+    ("spawn", "goblin", 17, 16, 0, 0), ("spawn", "goblin", 17, 16, 7, 0), ("spawn", "goblin", 17, 16, 6, -1),
+    ("spawn", "goblin", 17, 16, 6, 7), ("spawn", "goblin", 17, 16, 6),
+    ("remove", 16, 16), ("remove", 9999, 9999), ("remove", 17),
+    ("tiles", 16, 16, "#"), ("tiles", 14, 16, "..##"), ("tiles", 14, 14, ""), ("tiles", 14, 14, "..x"),
+    ("tiles", 60, 0, "....."), ("tiles", 0, 64, "."), ("tiles", 14, 14, 3),
+    ("reveal", 1), ("forget", 1), ("die", 1),
 ])
 def test_an_impossible_debug_command_changes_nothing(command):
     game = Game(1)
@@ -225,6 +217,77 @@ def test_a_thawing_creature_never_lands_on_the_player():
         if game.creature_at(16, 16) is None:
             game.debug("teleport", 16, 16)
             assert_valid(game)
+
+
+def test_a_wall_is_never_drawn_on_a_creature_and_the_row_is_all_or_nothing():
+    game, _ = beside_goblin()
+    goblin = max(game._active_creatures(), key=lambda c: c.id)
+    assert unchanged_by(game, "tiles", goblin.x - 3, goblin.y, "...#")
+    game.debug("tiles", goblin.x, goblin.y, ".")  # floor is fine
+    game.debug("remove", goblin.x, goblin.y)
+    assert game.creature_at(goblin.x, goblin.y) is None
+    assert unchanged_by(game, "remove", goblin.x, goblin.y)
+    if (goblin.x, goblin.y) != (game.player.x, game.player.y):
+        game.debug("tiles", goblin.x, goblin.y, "#")
+        assert game.tile(goblin.x, goblin.y) == WALL
+
+
+def test_every_debug_command_replays_and_leaves_nothing_stale():
+    # A thorough check rebuilds the game from its state and compares every cache.
+    game = Game(1)
+    commands = [
+        ("tiles", 12, 12, "." * 9), ("tiles", 12, 13, "." * 9), ("spawn", "goblin", 13, 12, 3, 6),
+        ("reveal",), ("forget",), ("tiles", 12, 11, "#########"),
+        ("teleport", 15, 13), ("tiles", 30, 20, "....."), ("hp", 7), ("die",),
+    ]
+    for command in commands:
+        game.fingerprint()
+        game._distances_to_player()
+        game.debug(*command)
+        assert_valid(game)
+        game.step(None)
+        assert_valid(game)
+        assert replay(1, json.loads(json.dumps(game.log))).fingerprint() == game.fingerprint()
+    goblin = max(game._active_creatures(), key=lambda c: c.id)
+    game.debug("remove", goblin.x, goblin.y)
+    assert_valid(game)
+
+
+def test_a_spawned_creature_can_start_hurt_and_hunting():
+    game = Game(1)
+    name = free_direction(game)
+    dx, dy = DIRECTIONS[name]
+    game.debug("spawn", "goblin", 16 + dx, 16 + dy, 2, 6)
+    goblin = game.creature_at(16 + dx, 16 + dy)
+    assert (goblin.hp, goblin.alert) == (2, 6)
+
+
+def test_a_new_wall_blocks_sight_at_once():
+    game = Game(1)
+    game.debug("tiles", 14, 15, ".....")
+    game.debug("tiles", 14, 14, ".....")
+    assert game.sees(16, 14)
+    game.debug("tiles", 14, 15, "#####")
+    assert not game.sees(16, 14)
+
+
+def test_reveal_and_forget():
+    game = Game(1)
+    far = (-32, -32, 96, 96)
+    in_sight = game.window("seen", *far).sum()
+    game.debug("reveal")
+    assert game.window("seen", *far).all()
+    assert not game.sees(-32, -32)  # known, not seen
+    game.debug("forget")
+    assert game.window("seen", *far).sum() == in_sight
+
+
+def test_nothing_hunts_a_player_who_was_made_to_die():
+    game, _ = beside_goblin()
+    game.debug("die")
+    events = [e["type"] for _ in range(100) for e in game.step(None)]
+    assert set(events) == {"move"}
+    assert unchanged_by(game, "die")
 
 
 # ---- chasing ----------------------------------------------------------------

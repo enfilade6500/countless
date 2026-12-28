@@ -38,7 +38,12 @@ game.fingerprint()                  # same seed and same log, same value
 
 ```
 python -m pytest
-python -m tests.benchmark
+python -m game.testkit run --bot explorer --games 100      # bots play whole games, checked every turn
+python -m game.testkit scenario scenarios/doorway.toml     # a situation drawn as text
+python -m game.testkit world --seed 7                      # the world left to itself
+python -m game.testkit bench                               # turns per second
 ```
+
+Each prints a short report. A failed game is saved, so that it can be looked at and shown again.
 
 `CLAUDE.md` has the working rules and `docs/decisions.md` the reasons behind them.

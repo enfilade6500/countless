@@ -8,8 +8,9 @@ A turn-based 2D open-world roguelike in Python. The rules run with no window, so
 game/core/    rules, world, generation, the turn step. Depends on nothing else here
 game/agent/   text view and command line
 game/view/    pygame-ce window (phase 2, not built)
-game/testkit/ scenarios, checker, bots, reports (phase 3, not built)
-tests/        tests, regression replays, benchmark
+game/testkit/ scenarios, consistency checker, bots, batches, reports, benchmark
+scenarios/    situations drawn as text, for the test kit
+tests/        tests, regression replays
 ```
 
 ## Commands
@@ -19,7 +20,8 @@ pip install -e ".[dev]"
 python -m pytest                     all tests, a few seconds
 ruff check .
 python -m tests.replays check        regression replays alone
-python -m tests.benchmark            turns per second
+python -m game.testkit --help        play with nobody at the keyboard; see below
+python -m game.testkit bench         turns per second
 python -m game new --seed 7          play; see python -m game --help
 ```
 
@@ -38,7 +40,18 @@ python -m game new --seed 7          play; see python -m game --help
 
 ## When a feature is finished
 
-It works headless, has a test, and passes the regression replays. Run the benchmark after touching the turn step.
+It works headless, has a test, and passes the regression replays. Run the benchmark after touching the turn step. Then let the bots at it, with the checker on every turn:
+
+```
+python -m game.testkit run --bot random --games 200
+python -m game.testkit run --bot explorer --games 100
+```
+
+- **A failure** is saved one turn before it happens. `python -m game.testkit check --save FILE` shows it again, and says so once it is fixed. `python -m game view --save FILE` shows the scene.
+- **New state needs a new check** in `game/testkit/checker.py`, and an entry in `BROKEN` in `tests/test_testkit.py` to prove that it works.
+- **To test one situation**, draw it: `build("#@.g#", hp=5)` from `game.testkit`, or a file like `scenarios/doorway.toml`. Do not edit the state of a game by hand, because such a run cannot be replayed.
+- **If the work guard fails**, a turn now does more work. First look for a loop over the world or a search per creature.
+- `RandomBot` and `WalkerBot` made the regression recordings, so leave them alone. Add new bots to `BOTS`.
 
 If a replay fails, first assume a bug. Only when the change was meant to alter play, run
 `python -m tests.replays accept --reason "what changed and why"` and commit the new recordings with the change. Never accept just to make a test pass.

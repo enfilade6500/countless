@@ -15,8 +15,7 @@ from game.core.generate import _gates, generate
 from game.core.rng import Rng
 from game.core.rules import CATCH_UP_STEPS, KINDS, PLAYER_DAMAGE, PLAYER_REGEN, SAFE_START, SIGHT, START
 from game.core.state import FLOOR, WALL, cell_index
-
-from .bots import WalkerBot
+from game.testkit.bots import WalkerBot
 
 
 def arena(*goblins, at=(16, 16)) -> Game:

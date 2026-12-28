@@ -9,8 +9,8 @@ import pytest
 from game.core import Game, copy, load, observe, replay, save
 from game.core.replay import apply, checkpoints
 from game.core.save import BadSave, from_dict, to_dict
+from game.testkit.bots import RandomBot, WalkerBot
 
-from .bots import RandomBot, WalkerBot
 from .replays import RECIPES, first_difference, read, record
 
 ROOT = Path(__file__).parent.parent

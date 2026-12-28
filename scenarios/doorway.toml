@@ -1,0 +1,25 @@
+# Three goblins come at a player who can hold a doorway.
+# Run it: python -m game.testkit scenario scenarios/doorway.toml
+# A map is the only thing a scenario must have; the rest is shown with an example.
+
+map = '''
+###############
+#.....#.......#
+#.....#..g....#
+#....@....G...#
+#.....#..g....#
+#.....#.......#
+###############
+'''
+hp = 20         # the player's health, 20 if left out
+reveal = false  # true: the player knows the whole map from the start
+
+bot = "explorer"  # or random, walker, idle
+turns = 200
+games = 20        # the same place on seeds 1 to 20; only the dice differ
+seed = 1
+
+# The first letter of a kind stands for an ordinary creature of that kind.
+# Other letters can be given one with its own health and alertness.
+[legend]
+G = { kind = "goblin", hp = 3, alert = 6 }

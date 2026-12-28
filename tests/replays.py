@@ -15,8 +15,7 @@ from pathlib import Path
 
 from game.core import Game, observe
 from game.core.replay import checkpoints
-
-from .bots import BOTS
+from game.testkit.bots import BOTS
 
 FOLDER = Path(__file__).parent / "replays"
 

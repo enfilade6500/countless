@@ -1,0 +1,602 @@
+"""The test kit has to be right about what is wrong, so each check is shown a game broken in that way."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+import game.core.game as core
+from game.core import Game, IllegalAction, copy, load, observe, replay
+from game.core.rules import CHUNK
+from game.core.state import FLOOR, WALL, cell_index
+from game.testkit import BOTS, Checker, build, check, run_batch, summary
+from game.testkit.batch import Job, Result, play
+from game.testkit.checker import check_terrain
+from game.testkit.cli import main
+from game.testkit.report import quartiles
+from game.testkit.scenario import BadScenario, read_file
+
+ROOT = Path(__file__).parent.parent
+SCENARIOS = sorted((ROOT / "scenarios").glob("*.toml"))
+
+# ---- the checker -----------------------------------------------------------
+
+
+def scene() -> Game:
+    """Goblin #a at (3, 1), goblin #b at (5, 1), and chunks both active and frozen."""
+    game = build("""
+        #.@g.g..
+        ........
+    """)
+    game.debug("tiles", 40, 5, "...")
+    game.debug("teleport", 41, 5)
+    assert check(game, thorough=True) == []
+    return game
+
+
+def goblin(game: Game):
+    return game.creature_at(3, 0)
+
+
+def _move_cell(g):
+    chunk = g.chunks[0, 0]
+    chunk.creatures[cell_index(6, 0)] = chunk.creatures.pop(cell_index(3, 0))
+
+
+def _wrong_chunk(g):
+    g.chunks[1, 0].creatures[cell_index(3, 0)] = g.chunks[0, 0].creatures.pop(cell_index(3, 0))
+
+
+def _onto_player(g):
+    c = g.chunks[0, 0].creatures.pop(cell_index(3, 0))
+    c.x, c.y = 41, 5
+    g.chunks[1, 0].creatures[cell_index(41, 5)] = c
+
+
+def _missing_chunk(g):
+    del g.chunks[2, 1]
+
+
+def _other_chunk_object(g):
+    g._active[0, 0] = copy(g).chunks[0, 0]
+
+
+def _extra_active(g):
+    g._active[5, 5] = g.chunks[0, 0]
+
+
+BROKEN = {
+    "in a wall": (lambda g: g.chunks[0, 0].tiles.__setitem__(cell_index(3, 0), WALL), "inside a wall"),
+    "wrong cell": (_move_cell, "under the wrong cell"),
+    "wrong chunk": (_wrong_chunk, "stored in chunk (1, 0)"),
+    "on the player": (_onto_player, "the player shares (41, 5) with goblin"),
+    "dead but there": (lambda g: setattr(goblin(g), "hp", 0), "has 0 of 6 hp"),
+    "too healthy": (lambda g: setattr(goblin(g), "hp", 7), "has 7 of 6 hp"),
+    "too alert": (lambda g: setattr(goblin(g), "alert", 99), "alert 99"),
+    "negative alert": (lambda g: setattr(goblin(g), "alert", -1), "alert -1"),
+    "unknown kind": (lambda g: setattr(goblin(g), "kind", "elf"), "unknown kind"),
+    "same number": (lambda g: setattr(goblin(g), "id", g.creature_at(5, 0).id), "same number as"),
+    "number from the future": (lambda g: setattr(goblin(g), "id", g.next_id), "never given out"),
+    "the player's number": (lambda g: setattr(goblin(g), "id", 0), "never given out"),
+    "player in a wall": (lambda g: g.chunks[1, 0].tiles.__setitem__(cell_index(41, 5), WALL),
+                         "the player is inside a wall"),
+    "player too healthy": (lambda g: setattr(g.player, "hp", 21), "the player has 21 of 20"),
+    "player below zero": (lambda g: setattr(g.player, "hp", -1), "the player has -1 of 20"),
+    "near but frozen": (lambda g: setattr(g.chunks[0, 0], "frozen_at", 1), "near the player but frozen"),
+    "near but missing": (_missing_chunk, "never generated"),
+    "near but not active": (lambda g: g._active.pop((0, 0)), "near the player but not active"),
+    "not the same chunk": (_other_chunk_object, "near the player but not active"),
+    "far but active": (_extra_active, "active but far"),
+    "far but not frozen": (lambda g: setattr(g.chunks[-1, 0], "frozen_at", None), "but not frozen"),
+    "frozen in the future": (lambda g: setattr(g.chunks[-1, 0], "frozen_at", 50), "says it froze at turn 50"),
+}
+
+
+@pytest.mark.parametrize("name", BROKEN)
+def test_each_kind_of_damage_is_reported(name):
+    damage, message = BROKEN[name]
+    game = scene()
+    damage(game)
+    assert any(message in problem for problem in check(game)), check(game)
+
+
+def test_damage_far_away_is_left_to_the_thorough_check():
+    game = scene()
+    game.debug("teleport", *next(
+        (320 + i % 32, i // 32) for i, t in enumerate(core.generate(1, 10, 0)[0]) if t != WALL
+    ))
+    goblin(game).hp = 99
+    game.chunks[1, 1].frozen_at = None
+    assert check(game) == []
+    assert len(check(game, thorough=True)) == 2
+
+
+@pytest.mark.parametrize("damage, message", [
+    (lambda g: g.chunks[0, 0].seen.__setitem__(700, 1), "the fingerprint is stale"),
+    (lambda g: setattr(g, "_visible", bytes(len(g._visible))), "what the player sees is stale"),
+    (lambda g: setattr(g, "_distances", [0] * len(g._distances)), "the distance map is stale"),
+])
+def test_stale_caches_are_reported(damage, message):
+    game = scene()
+    game.fingerprint()
+    game._distances_to_player()
+    assert check(game, thorough=True) == []
+    damage(game)
+    assert check(game) == []
+    assert message in check(game, thorough=True)[0]
+
+
+def test_a_creature_that_vanishes_is_reported_but_dying_and_freezing_are_fine():
+    game = Game(3)
+    checker = Checker(game)
+    assert checker() == []
+    game.step(None)
+    chunk = next(c for c in game._active.values() if c.creatures)
+    lost = chunk.creatures.pop(next(iter(chunk.creatures)))
+    assert checker() == [f"goblin #{lost.id} at ({lost.x}, {lost.y}) vanished without dying"]
+    # Removed by a debug command, which says so in the log.
+    game = build("@g")
+    checker = Checker(game)
+    checker()
+    game.debug("remove", 1, 0)
+    game.step(None)
+    assert checker() == []
+
+
+def test_a_change_that_marks_no_chunk_is_reported_before_the_next_one_hides_it():
+    game = build("@")
+    checker = Checker(game, thorough_every=0)
+    assert checker() == []
+    game.step(None)
+    game.chunks[0, 0].seen[700] = 1
+    assert checker() == ["chunk (0, 0) changed without being marked in _dirty"]
+
+
+def test_a_creature_still_there_after_its_death_is_reported():
+    game = build("@.g")
+    checker = Checker(game)
+    checker()
+    game.step(None)
+    number = game._active_creatures()[0].id
+    game.last_events.append({"type": "death", "id": number, "kind": "goblin", "at": (2, 0), "seen": True})
+    assert any("died but is still there" in p for p in checker())
+
+
+def test_terrain_that_cannot_be_reached_is_reported():
+    game = Game(1)
+    key, everyone = (0, 0), set(game.chunks)
+    assert all(check_terrain(game, k, everyone - {k}) == [] for k in game.chunks)
+    chunk = game.chunks[key]
+    chunk.tiles_grid[:3, :3] = WALL
+    chunk.tiles[0] = FLOOR
+    assert check_terrain(game, key, set()) == [
+        "1 floor cells of chunk (0, 0) cannot be reached, such as (0, 0)"
+    ]
+    chunk.tiles_grid[:, -1] = WALL
+    assert "no way leads from chunk (0, 0) to chunk (1, 0)" in check_terrain(game, key, everyone)
+    chunk.tiles_grid[:] = WALL
+    assert check_terrain(game, key, everyone) == ["chunk (0, 0) has no floor"]
+
+
+def test_new_chunks_are_judged_once_and_drawn_ones_never(monkeypatch):
+    judged = []
+    from game.testkit import checker as module
+    monkeypatch.setattr(module, "check_terrain", lambda game, key, others: judged.append(key) or [])
+    game = Game(1)
+    game.debug("tiles", 40, 5, "...")
+    checker = Checker(game)
+    checker()
+    game.debug("teleport", 41, 5)
+    checker()
+    game.step(None)
+    checker()
+    assert sorted(judged) == sorted(game.chunks.keys() - {(1, 0)})
+
+
+# ---- cost ------------------------------------------------------------------
+
+
+def explored(chunks: int) -> Game:
+    game = Game(9)
+    for i in range(1, chunks // 9 + 1):
+        game.debug("teleport", i * 96 + 16, 16)
+    game.debug("teleport", 16, 16)
+    return game
+
+
+def lines_run(action) -> int:
+    """How many lines of the core and the checker run. Unlike time, it is the same on every run."""
+    count = 0
+    watched = ("game/core/", "game/testkit/")
+
+    def trace(frame, event, _):
+        nonlocal count
+        if not any(part in frame.f_code.co_filename.replace(os.sep, "/") for part in watched):
+            return None
+        count += event == "line"
+        return trace
+
+    before = sys.gettrace()
+    sys.settrace(trace)
+    try:
+        action()
+    finally:
+        sys.settrace(before)
+    return count
+
+
+def test_work_per_turn_stays_small_and_does_not_grow_with_the_world():
+    """Counts work, not time, so that a slow machine cannot fail it.
+
+    If a feature is worth more work per turn, raise the budget in the same
+    commit, and run the benchmark to see what it costs.
+    """
+    budget = 2000  # lines a turn; it was about 1,400 when this was written
+    turns, costs = 50, []
+    for chunks in (9, 400):
+        game = explored(chunks)
+        checker = Checker(game, thorough_every=0)
+        checker()
+
+        def play_on(game=game, checker=checker):
+            for _ in range(turns):
+                game.step(None)
+                game.fingerprint()
+                observe(game)
+                checker()
+
+        costs.append(lines_run(play_on) / turns)
+    assert max(costs) < budget, costs
+    assert costs[1] < costs[0] * 1.3, costs
+
+
+def test_a_crowd_of_hunters_shares_one_search_for_the_player():
+    """The usual way to lose speed is a path search for each creature."""
+    costs = []
+    for hunters in ("..g...g..", "ggggggggg"):
+        game = build("\n".join([hunters] + ["." * 9] * 6 + ["....@...."]))
+
+        def dodge(game=game):
+            for direction in "ewew":  # moving, so that the search is repeated every turn
+                game.step(("move", direction))
+
+        costs.append(lines_run(dodge) / 4)
+    assert costs[1] < 1.5 * costs[0], costs
+
+
+def test_the_checker_never_scans_the_explored_world():
+    class NoScan(dict):
+        def _refuse(self):
+            raise AssertionError("scanned every chunk")
+
+        __iter__ = keys = values = items = _refuse
+
+    game = explored(50)
+    checker = Checker(game, thorough_every=0)
+    game.chunks = NoScan(game.chunks)
+    for _ in range(20):
+        assert checker() == []
+        game.step(None)
+
+
+# ---- scenarios -------------------------------------------------------------
+
+ROOM = """
+    #####
+    #@.g#
+    #..G#
+    #####
+"""
+
+
+def test_a_scenario_holds_exactly_what_was_drawn():
+    game = build(ROOM, hp=5, legend={"G": {"kind": "goblin", "hp": 2, "alert": 6}})
+    assert (game.player.x, game.player.y, game.player.hp) == (1, 1, 5)
+    assert [(c.x, c.y, c.hp, c.alert) for c in game._active_creatures()] == [(3, 1, 6, 0), (3, 2, 2, 6)]
+    wall, open_ = [0] * 7, [0, 0, 1, 1, 1, 0, 0]
+    assert game.window("tiles", -1, -1, 7, 6).tolist() == [wall, wall, open_, open_, wall, wall]
+    assert game.turn == 0
+    assert check(game, thorough=True) == []
+
+
+def test_a_scenario_replays_and_saves_like_any_run():
+    game = build(ROOM.replace("G", "g"), seed=5)
+    bot = BOTS["explorer"](5)
+    for _ in range(30):
+        game.step(bot(observe(game)))
+    assert replay(5, game.log).fingerprint() == game.fingerprint() == copy(game).fingerprint()
+
+
+def test_nothing_gets_into_or_out_of_a_scenario():
+    row = "." * CHUNK
+    rows = [row] * 5 + [".g..g" + row[5:]] + [row] * 10 + ["@" + row[1:]] + [row] * 15
+    game = build("\n".join(rows), hp=1)
+    game.debug("die")
+    for _ in range(2000):
+        game.step(None)
+    inside = game._active_creatures()
+    assert len(inside) == 2
+    assert all(0 <= c.x < CHUNK and 0 <= c.y < CHUNK for c in inside)
+    assert len(game.chunks) == 9  # and no more world was generated
+
+
+def test_only_what_is_in_sight_is_known_unless_revealed():
+    room = "@.#..\n..#.."
+    assert "".join(observe(build(room))["map"]["rows"]).count(",") == 0
+    assert "".join(observe(build(room, reveal=True))["map"]["rows"]).count(",") > 0
+    seen = build(room).window("seen", -32, -32, 96, 96)
+    assert not seen[:, 32 + 3:].any()
+
+
+def test_a_map_can_cross_chunks():
+    game = build("@" + "." * 60, seed=2)
+    for _ in range(60):
+        game.step(("move", "e"))
+        assert check(game) == []
+    assert game.player.x == 60
+
+
+@pytest.mark.parametrize("map, options", [
+    ("", {}), ("...", {}), ("@@", {}), ("@x", {}), ("@" + "." * 63, {}), ("@\n" * 64, {}),
+    ("@G", {"legend": {"G": {"kind": "elf"}}}), ("@G", {"legend": {"G": {"kind": "goblin", "mood": 1}}}),
+    ("@G", {"legend": {"GG": {"kind": "goblin"}}}), ("@", {"legend": {"#": {"kind": "goblin"}}}),
+])
+def test_a_bad_map_is_refused(map, options):
+    with pytest.raises(BadScenario):
+        build(map, **options)
+
+
+def test_an_impossible_scenario_says_why():
+    with pytest.raises(IllegalAction, match="hp must be"):
+        build("@", hp=99)
+    with pytest.raises(IllegalAction, match="alert must be"):
+        build("@G", legend={"G": {"kind": "goblin", "alert": 99}})
+
+
+@pytest.mark.parametrize("text", [
+    "map = ", "hp = 3", 'map = "@"\nspeed = 3', 'map = "@"\nturns = "many"', "map = 3",
+])
+def test_a_bad_scenario_file_is_refused(tmp_path, text):
+    path = tmp_path / "bad.toml"
+    path.write_text(text)
+    with pytest.raises(BadScenario):
+        read_file(path)
+
+
+@pytest.mark.parametrize("path", SCENARIOS, ids=lambda p: p.stem)
+def test_the_scenarios_in_the_repository_run(path, tmp_path, capsys):
+    assert main(["scenario", str(path), "--games", "2", "--workers", "1", "--failures", str(tmp_path)]) == 0
+    assert "Failures: none" in capsys.readouterr().out
+
+
+# ---- bots ------------------------------------------------------------------
+
+
+def test_the_explorer_finds_its_way_through_a_maze():
+    game = build("""
+        @.#......
+        #.#.####.
+        #.#.#....
+        #...#.###
+        #####...g
+    """, seed=4)
+    bot = BOTS["explorer"](4)
+    for _ in range(100):
+        game.step(bot(observe(game)))
+    assert game._active_creatures() == [] and game.player.alive
+
+
+def test_the_explorer_stays_out_of_reach_when_hurt_and_rests_after():
+    row = "." * 20
+    game = build("\n".join([row] * 9 + ["......@..g.........."] + [row] * 9), hp=4)
+    bot, seen = BOTS["explorer"](1), []
+    for _ in range(12):
+        for event in game.step(bot(observe(game))):
+            seen.append(event["type"])
+    assert "attack" not in seen
+    game.debug("remove", *next((c.x, c.y) for c in game._active_creatures()))
+    assert [bot(observe(game)) for _ in range(3)] == [("wait",)] * 3
+
+
+def test_the_explorer_fights_when_cornered():
+    game = build("@g", hp=2)
+    assert BOTS["explorer"](1)(observe(game)) == ("attack", "e")
+
+
+def test_the_explorer_covers_more_ground_than_the_random_bot():
+    explorer, random = (play(Job(1, name, 500)) for name in ("explorer", "random"))
+    assert explorer.chunks > 2 * random.chunks
+
+
+@pytest.mark.parametrize("name", BOTS)
+def test_a_bot_never_changes_what_it_is_shown(name):
+    game, bot = Game(2), BOTS[name](2)
+    for _ in range(100):
+        view = observe(game)
+        before = json.dumps(view)
+        action = bot(view)
+        assert json.dumps(view) == before
+        game.step(action)
+
+
+# ---- batches and failures --------------------------------------------------
+
+
+def test_the_number_of_workers_does_not_change_the_results(tmp_path):
+    options = {"games": 6, "turns": 200, "folder": tmp_path}
+    alone = run_batch("explorer", **options)
+    assert alone == run_batch("explorer", workers=2, **options)
+    assert [r.seed for r in alone] == [1, 2, 3, 4, 5, 6]
+
+
+@pytest.fixture
+def broken_move(monkeypatch):
+    """A core that loses track of the cell it moved a creature from, now and then."""
+    original = Game._move_creature
+
+    def move(self, creature, x, y):
+        original(self, creature, x, y)
+        if self.turn == 40:
+            creature.hp = 0
+
+    monkeypatch.setattr(Game, "_move_creature", move)
+    yield
+    monkeypatch.undo()
+
+
+def test_a_failed_check_leaves_a_file_that_shows_it_again(broken_move, monkeypatch, tmp_path, capsys):
+    failure = run_batch("random", games=1, turns=100, folder=tmp_path)[0].failure
+    assert failure["turn"] == 40 and "has 0 of 6 hp" in failure["problems"][0]
+    assert failure["reproduced"] and failure["opens"]
+    # The file is an ordinary save of the turn before.
+    assert load(failure["file"]).turn == 39
+    assert main(["check", "--save", failure["file"]]) == 1
+    assert "has 0 of 6 hp" in capsys.readouterr().out
+    monkeypatch.undo()  # the bug is fixed
+    assert main(["check", "--save", failure["file"]]) == 0
+    assert "no longer happens" in capsys.readouterr().out
+
+
+def test_a_crash_is_recorded_and_the_batch_goes_on(monkeypatch, tmp_path, capsys):
+    original = Game._creature_acts
+
+    def act(self, creature):
+        if self.seed == 2 and self.turn == 30:
+            raise KeyError("lost")
+        original(self, creature)
+
+    monkeypatch.setattr(Game, "_creature_acts", act)
+    results = run_batch("random", games=3, turns=50, folder=tmp_path)
+    assert [bool(r.failure) for r in results] == [False, True, False]
+    failure = results[1].failure
+    assert failure["turn"] == 30 and "KeyError" in failure["problems"][0] and failure["reproduced"]
+    assert load(failure["file"]).turn == 29
+    report = summary(results, 50)
+    assert "FAILURES: 1 of 3" in report and "seed 2, turn 30" in report and failure["file"] in report
+    assert main(["run", "--games", "3", "--turns", "50", "--workers", "1", "--failures", str(tmp_path)]) == 1
+
+
+def test_a_problem_only_a_thorough_check_sees_is_pinned_to_its_turn(monkeypatch, tmp_path):
+    original = Game.step
+
+    def step(self, action=None):
+        events = original(self, action)
+        if self.turn == 57:
+            self._visible = bytes(len(self._visible))
+        return events
+
+    monkeypatch.setattr(Game, "step", step)
+    failure = play(Job(1, "idle", 300, setup={"map": "@"}, folder=tmp_path)).failure
+    assert "what the player sees is stale" in failure["problems"][0]
+    assert failure["turn"] == 57 and failure["reproduced"]
+
+
+def test_a_bot_that_crashes_or_cheats_is_a_failure_too(monkeypatch, tmp_path, capsys):
+    class Cheat(BOTS["idle"]):
+        def __call__(self, view):
+            return ("move", "up")
+
+    class Crash(BOTS["idle"]):
+        def __call__(self, view):
+            return view["treasure"]
+
+    monkeypatch.setitem(BOTS, "cheat", Cheat)
+    monkeypatch.setitem(BOTS, "crash", Crash)
+    cheat = play(Job(1, "cheat", 10, folder=tmp_path)).failure
+    assert "not a direction" in cheat["problems"][0] and cheat["reproduced"] and not cheat["in_bot"]
+    crash = play(Job(1, "crash", 10, folder=tmp_path)).failure
+    assert crash["in_bot"] and crash["opens"] and "treasure" in crash["problems"][0]
+    assert main(["check", "--save", crash["file"]]) == 1
+    assert "The bot crashed" in capsys.readouterr().out
+
+
+def test_a_game_that_cannot_even_start_is_a_failure(monkeypatch, tmp_path):
+    monkeypatch.setattr(Game, "_look", lambda self: 1 / 0)
+    failure = play(Job(1, "random", 10, folder=tmp_path)).failure
+    assert "ZeroDivisionError" in failure["problems"][0] and not failure["opens"]
+
+
+def test_a_worker_that_dies_costs_only_its_own_game(tmp_path):
+    # A real death of a real process, in a script of its own.
+    code = """if True:
+        import os
+        from game.testkit import BOTS, run_batch
+        class Killer(BOTS["random"]):
+            def __init__(self, seed):
+                super().__init__(seed)
+                if seed == 2:
+                    os._exit(3)
+        BOTS["killer"] = Killer
+        if __name__ == "__main__":
+            results = run_batch("killer", games=3, turns=20, workers=2)
+            print([(r.seed, r.turns, bool(r.failure)) for r in results])
+    """
+    script = tmp_path / "script.py"
+    script.write_text(code)
+    out = subprocess.run([sys.executable, str(script)], cwd=tmp_path, capture_output=True, text=True,
+                         check=True, env={**os.environ, "PYTHONPATH": str(ROOT)})
+    assert out.stdout.strip() == "[(1, 20, False), (2, 0, True), (3, 20, False)]"
+
+
+def test_a_run_with_nobody_acting(tmp_path):
+    result = play(Job(7, "idle", 500, away=True, folder=tmp_path))
+    assert result.turns == 500 and result.failure is None and set(result.events) == {"move"}
+
+
+# ---- reports and command line ----------------------------------------------
+
+
+def test_quartiles():
+    assert quartiles([5]) == (5, 5, 5)
+    assert quartiles([5, 1, 3, 2, 4]) == (2, 3, 4)
+
+
+def test_the_summary():
+    results = [
+        Result(1, 100, True, 9, kills={"goblin": 2}, chunks=3, distance=40, seconds=0.5),
+        Result(2, 40, False, 0, "goblin", chunks=1, distance=5, seconds=0.2),
+    ]
+    assert summary(results, 100, 0.7) == """\
+Survived: 1 of 2 (killed by: goblin 1)
+Lifespan: median 40 turns, middle half 40 to 40; survivors count as the limit
+Kills: goblin 2, 1.0 per game
+Explored: median 1 chunks entered, furthest 5 steps from the start
+Speed: 200 turns/s per process; 140 turns in 0.7 s, 200 turns/s overall
+Failures: none"""
+
+
+def test_the_command_line(tmp_path, capsys):
+    out = tmp_path / "out.json"
+    options = ["--games", "2", "--turns", "30", "--workers", "1", "--verbose", "--json", str(out)]
+    assert main(["run", *options]) == 0
+    text = capsys.readouterr().out
+    assert text.startswith("2 x random bot, seeds 1 to 2, up to 30 turns, checked every turn")
+    assert [r["turns"] for r in json.loads(out.read_text())] == [30, 30]
+    assert main(["world", "--seed", "7", "--turns", "50"]) == 0
+    assert "Turns: 50" in capsys.readouterr().out
+    save = tmp_path / "scene.json"
+    assert main(["scenario", str(SCENARIOS[0]), "--setup", str(save)]) == 0
+    assert main(["check", "--save", str(save)]) == 0
+    assert "no problems" in capsys.readouterr().out
+    assert main(["check", "--save", str(tmp_path / "none.json")]) == 2
+    assert main(["check", "--save", str(SCENARIOS[0])]) == 2
+
+
+def test_a_save_that_its_log_does_not_lead_to_is_reported(tmp_path, capsys):
+    from game.core import save
+    game = Game(3)
+    game.step(None)
+    game.player.hp = 7  # behind the log's back
+    save(game, tmp_path / "x.json")
+    assert main(["check", "--save", str(tmp_path / "x.json")]) == 1
+    assert "not what its seed and log lead to" in capsys.readouterr().out
+
+
+def test_the_kit_needs_neither_a_window_nor_the_tests():
+    code = ("import game.testkit.cli, sys;"
+            "print(any(m.split('.')[0] in ('pygame', 'tests') for m in sys.modules))")
+    out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "False"

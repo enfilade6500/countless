@@ -6,8 +6,7 @@ from game.agent.cli import main, play_plan
 from game.agent.view import offset, parse_action, render
 from game.core import Game, IllegalAction, observe
 from game.core.state import WALL
-
-from .bots import WalkerBot
+from game.testkit.bots import WalkerBot
 
 
 def test_the_view_holds_only_what_the_player_knows():

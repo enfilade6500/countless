@@ -12,7 +12,7 @@ What was decided for the simulation core, and why. Phase 1 of the design proposa
 
 **Players see through `observe`.** It returns only what the player knows. The text view is drawn from that and is never given the game itself. One small leak is accepted: creature numbers are given out as chunks are generated, so they hint at how many creatures exist.
 
-**Reachability is guaranteed when a chunk is generated.** Every floor cell in a chunk connects to its centre, and neighbouring chunks agree on one open gate in the edge they share. So the whole world is connected, and nothing needs checking each turn. A rule that lets anyone build or dig would have to revisit this.
+**Reachability is guaranteed when a chunk is generated.** Every floor cell in a chunk connects to its centre, and neighbouring chunks agree on one open gate in the edge they share. So the whole world is connected, and nothing needs checking each turn. A rule that lets anyone build or dig would have to revisit this. The debug command that draws tiles may cut the world in two, and that is allowed.
 
 **The benchmark came forward to phase 1.** See the figures below.
 
@@ -43,17 +43,64 @@ These exist so that there is something to run. The game design should replace th
 - cave-like terrain with only wall and floor
 - a world without edges
 
+## Test kit
+
+Phase 3. `game/testkit/` plays the game with nobody watching. It depends on the core alone.
+
+**Scenarios are made with logged debug commands.** So a scenario saves, replays and opens like any other run. The commands `tiles`, `remove`, `reveal`, `forget` and `die` were added for this, and `spawn` can set health and alertness. A wall is refused where the player, alive or dead, or a creature stands. A row of tiles is drawn whole or not at all.
+
+**A scenario is sealed.** A wall is drawn around the map and generated creatures nearby are removed. A map of up to 32 x 32 fits in one chunk, so no other part of the world is generated while it runs. The largest is 63 x 63; there the ordinary world lies behind the wall, and creatures in chunks far from the player freeze as usual.
+
+**The checker reads the active chunks every turn and the whole world every 100 turns.** The thorough check also compares every cached value with a game rebuilt from the state. A problem found that way may be up to 100 turns old, so the log is played again with a thorough check on every turn to find where it began. A chunk changed without being marked in `_dirty` is looked for every turn, because the next change would hide it.
+
+**A failure is saved one turn before it happens.** That state is still sound, so the save opens in the text view and the viewer. The file adds a "failure" entry with the problem and the action that brings it about. The log is replayed when the file is written, and the report says so if the problem did not happen again.
+
+**A batch gives the same results with any number of processes.** Each game depends only on its seed and its bot. A process that dies costs only the game it was playing. A game that never ends does stop the batch: there is no time limit per game.
+
+**The world can run with the player away.** `step(None)` leaves the player standing there, where goblins find and kill it. The `world` command therefore first issues the `die` command. Creatures ignore a dead player, but the chunks around the body stay active, so this needed no new state. `--player` leaves the player alive.
+
+**Tiles changed out of sight are known at once.** The game stores which cells the player has seen, not what they looked like. This matters only for debug commands now. A rule that changes terrain will need a memory of old tiles.
+
+**The test suite guards speed by counting work, not time.** It counts the lines of Python that run in a turn, which is the same on any machine. It does not see time spent inside numpy or tcod; the benchmark does.
+
+### What the bots show
+
+2,000 turns at most, goblins and combat numbers as they stand in December 2026.
+
+| Bot | Games | Survived 2,000 turns | Median lifespan | Kills per game |
+| --- | --- | --- | --- | --- |
+| explorer | 300 | 94% | 2,000 | 29.0 |
+| walker, fights whatever is next to it | 300 | 87% | 2,000 | 16.3 |
+| random | 1,000 | 26% | 896 | 1.2 |
+| idle, player left standing | 300 | 25% | 743 | 0 |
+
+A duel in an open room, full health, 200 games each:
+
+| Goblins at once | Walker survives | Explorer survives |
+| --- | --- | --- |
+| 1 | 100% | 100% |
+| 2 | 96% | 98% |
+| 3 | 48% | 74% |
+| 4 | 8% | 66% |
+| 6 | 0% | 13% |
+
+- **One goblin is no threat; three together are about an even fight** for a player who stands still and hits back.
+- **Running away costs almost nothing.** A goblin is as fast as the player, so one that follows strikes only when the player is cornered, while the player heals 2.5 times as fast as it does. Against four goblins the explorer survives 66% of duels, and 22% with its fleeing switched off. A faster creature, one that shoots, or slower healing while hunted would change it.
+
 ## Speed
 
-Turns per second on one core of a shared cloud machine, CPython 3.13, from `python -m tests.benchmark`. Compare only figures from the same machine.
+Turns per second on one core of a shared cloud machine, CPython 3.13, from `python -m game.testkit bench`. Compare only figures from the same machine; two runs here differ by up to a third when the machine is busy.
 
 | Situation | Turns per second |
 | --- | --- |
-| Walking and fighting | 20,000 |
-| The same, with a fingerprint every turn | 11,700 |
-| The same, with the player's view every turn | 5,900 |
+| Walking and fighting | 19,600 |
+| The same, with a fingerprint every turn | 11,500 |
+| The same, with the player's view every turn | 11,800 |
 | Hunted by 20 creatures, always moving | 11,700 |
-| Standing still, fingerprint every turn, 9 chunks explored | 19,800 |
-| The same, 1,089 chunks explored | 16,900 |
+| A batch game: random bot, checked every turn | 5,500 |
+| A batch game: explorer bot, checked every turn | 4,100 |
+| The same, not checked | 7,700 |
+| Standing still, fingerprint every turn, 9 chunks explored | 18,900 |
+| The same, 1,089 chunks explored | 16,500 |
 
-The proposal guessed 10,000. A bot that asks for the full view each turn gets about half that, so the view is the first thing to speed up if bots need more.
+The proposal guessed 10,000. The player's view used to be the slowest part, at 130 microseconds. It is now built on whole arrays in about 20, with identical output.
