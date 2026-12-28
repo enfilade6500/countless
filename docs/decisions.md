@@ -34,6 +34,17 @@ The consequence is that nothing happens between frozen chunks: no migration, no 
 - **Asking for several actions stops early** when a creature comes into view or notices the player, when the player is attacked while not fighting, or when something dies. This part of phase 5 came forward because the playtest showed plans walking on under attack.
 - **Saves carry a format number and are checked against their fingerprint when loaded.** The log is outside that check. Old formats are refused; there is no migration yet.
 
+## Viewer
+
+- **It cannot leak what it is not given.** The drawing code receives the player's view as plain data, never the game. Playback can also show the full state, in other colours and under a banner.
+- **The view does not say which known walls are in sight**, so the window lights those that touch floor in sight. This is only a matter of looks.
+- **Moving into a creature attacks it.** A held key never starts an attack, and stops repeating when a creature comes into view or the player loses health.
+- **Held keys are repeated by the viewer, not by the system's key events.** Repeats are never queued, so the player stops when the key is released.
+- **The run is saved after every turn**, and again on leaving. A save rewrites the whole file, so when that becomes slow, saves are spaced out to a tenth of the time.
+- **The file may change while the window is open.** Turns played elsewhere are taken over. If both sides played on, the window's run moves to a new name. After a death, the old run is also kept under a new name.
+- **Playback goes back by replaying from a copy.** At most 32 copies are kept, at wider spacing for longer logs, and one more just before the last place jumped back to. Long jumps are spread over several frames.
+- **Text and cells grow with the window**, and `+` and `-` change them further. There is no animation.
+
 ## Placeholders
 
 These exist so that there is something to run. The game design should replace them freely:
@@ -42,6 +53,7 @@ These exist so that there is something to run. The game design should replace th
 - eight-way movement, with diagonal steps between two walls allowed
 - cave-like terrain with only wall and floor
 - a world without edges
+- the look of the window: letters and shapes on coloured cells
 
 ## Speed
 
