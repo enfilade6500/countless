@@ -2,6 +2,8 @@
 
 import pygame as pg
 
+from .look import LEAP
+
 DIRECTION_KEYS = {
     pg.K_UP: "n", pg.K_DOWN: "s", pg.K_LEFT: "w", pg.K_RIGHT: "e",
     pg.K_k: "n", pg.K_j: "s", pg.K_h: "w", pg.K_l: "e",
@@ -16,6 +18,7 @@ PLAY_HELP = [
     ("Move", "arrows, numpad, or the keys above"),
     ("Diagonals", "y u b n, or Home PgUp End PgDn"),
     ("Attack", "move into a creature"),
+    ("Look around", "x or ;  or point with the mouse"),
     ("Wait a turn", ".  space  numpad 5"),
     ("Step into a portal", "Enter, while standing on it"),
     ("When dead", "R wakes you up, Shift+N is a new run"),
@@ -34,7 +37,19 @@ REPLAY_HELP = [
     ("Start, end", "Home and End, or click the bar"),
     ("Speed", "up and down"),
     ("Full state", "f (also what the player cannot see)"),
+    ("Look around", "x or ;  or point with the mouse"),
     ("Older messages", "mouse wheel, or [ and ]"),
+    ("Size", "+ and -"),
+    ("Help", "? or F1"),
+    ("Quit", "q"),
+]
+
+
+LOOK_HELP = [
+    ("Move the eye", "the keys that move you"),
+    ("5 cells at a time", "the same with shift"),
+    ("Next creature or thing", "Tab, and Shift+Tab for the one before"),
+    ("Stop looking", "x  ;  or Esc"),
     ("Size", "+ and -"),
     ("Help", "? or F1"),
     ("Quit", "q"),
@@ -79,7 +94,23 @@ def replay_command(key: int, text: str = "", mod: int = 0) -> tuple | None:
     return fixed.get(key) or _shared(key, text, mod)
 
 
+def look_command(key: int, text: str = "", mod: int = 0) -> tuple | None:
+    """The command for a key while looking around, playing or not. None of them takes a turn."""
+    if mod & (pg.KMOD_CTRL | pg.KMOD_ALT | pg.KMOD_META):
+        return None
+    shift = mod & pg.KMOD_SHIFT
+    if key in DIRECTION_KEYS:
+        return "eye", DIRECTION_KEYS[key], LEAP if shift else 1
+    if key == pg.K_TAB:
+        return "sight", -1 if shift else 1
+    if key == pg.K_ESCAPE:
+        return ("look",)
+    return _shared(key, text, mod)
+
+
 def _shared(key: int, text: str, mod: int) -> tuple | None:
+    if key == pg.K_x or text == ";" or (key == pg.K_SEMICOLON and not mod & pg.KMOD_SHIFT):
+        return ("look",)
     if key == pg.K_F1 or text == "?" or (key == pg.K_SLASH and mod & pg.KMOD_SHIFT):
         return ("help",)
     if key == pg.K_q:

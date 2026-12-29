@@ -13,12 +13,16 @@ pg = pytest.importorskip("pygame")
 
 from game.agent.cli import main as text_cli  # noqa: E402
 from game.core import Game, IllegalAction, load, observe, replay, save  # noqa: E402
+from game.core.kinds import FORMS  # noqa: E402
+from game.core.lands import GROUNDS, ROCKS, ROUGH, STRANGE_ROCKS  # noqa: E402
+from game.core.save import FORMAT  # noqa: E402
 from game.core.worlds import nature  # noqa: E402
 from game.testkit.bots import WalkerBot  # noqa: E402
-from game.view import draw, keys, tiles, window  # noqa: E402
+from game.view import draw, keys, plants, textures, tiles, window  # noqa: E402
 from game.view.__main__ import main  # noqa: E402
-from game.view.keys import Held, danger, intent, play_command, replay_command  # noqa: E402
+from game.view.keys import Held, danger, intent, look_command, play_command, replay_command  # noqa: E402
 from game.view.layout import ZOOMS, arrange, wrap  # noqa: E402
+from game.view.look import Cursor, describe, sights  # noqa: E402
 from game.view.playback import SNAPSHOTS, WORK, BadRecording, Playback, full_view, read  # noqa: E402
 from game.view.session import RETRY, SPACING, Session, set_aside  # noqa: E402
 from game.view.window import PlayScreen, ReplayScreen, run  # noqa: E402
@@ -72,7 +76,7 @@ def python(code: str) -> subprocess.CompletedProcess:
 
 
 def test_only_the_window_itself_loads_pygame():
-    modules = "game.core, game.agent.cli, game.view.session, game.view.playback, game.view.layout"
+    modules = "game.core, game.agent.cli, game.view.session, game.view.playback, game.view.layout, game.view.look"
     out = python(f"import {modules}, sys; print('pygame' in sys.modules)")
     assert out.stdout.strip() == "False", out.stderr
 
@@ -102,6 +106,7 @@ def test_other_keys():
     for command in (play_command, replay_command):
         assert command(pg.K_F1) == command(pg.K_SLASH, "?", pg.KMOD_LSHIFT) == ("help",)
         assert command(pg.K_q, "q") == ("quit",)
+        assert command(pg.K_x, "x") == command(pg.K_SEMICOLON, ";") == ("look",)
         assert command(pg.K_LSHIFT) is None
     assert play_command(pg.K_l, "", pg.KMOD_LCTRL) is None
     assert play_command(pg.K_RETURN, "\r") == play_command(pg.K_KP_ENTER) == ("enter",)
@@ -681,24 +686,127 @@ def test_what_a_material_does_is_shown_only_once_known(path, pygame_ready):
 
 
 def test_every_world_is_legible():
-    """Brightness alone tells ground from what blocks it, in any colours the worlds come up with."""
+    """Ground stays darker than rock of the same colour, and a creature's letter is lighter than any ground."""
+    letters, grounds = [], []
     for number in range(300):
         for m in nature(7, number).materials:
-            for level in (tiles.GROUND, tiles.PATCH, tiles.SOLID, tiles.DEEP, tiles.SHALLOW):
-                assert abs(tiles.brightness(tiles.toned(m.colour, level)) - level) < 2
-        for s in nature(7, number).species.values():
-            assert tiles.brightness(tiles.toned(s.colour, 185)) > 180
-    assert tiles.SOLID > 1.7 * max(tiles.GROUND, tiles.PATCH, tiles.SHALLOW, tiles.DEEP)
+            light = textures.brightness(tiles.tones(m.form)(m.colour))
+            if m.form in ("ground", "rough"):
+                grounds.append(light)
+                assert light < textures.brightness(textures.rock_tone(m.colour)) - 20
+        letters += [textures.brightness(draw.ink_of(s.colour)) for s in nature(7, number).species.values()]
+    assert min(letters) > max(grounds) + 10
+    # And darker stays darker: snow is not made to look like peat.
+    assert textures.brightness(textures.ground_tone((210, 215, 222))) > 2 * textures.brightness(
+        textures.ground_tone((58, 46, 38)))
 
 
-def test_each_kind_of_cell_looks_different(pygame_ready):
-    def picture(glyph, state=tiles.SEEN, size=20):
-        image = tiles._cell(glyph, (120, 120, 120), None, state, False, 0, size)
-        return pg.image.tobytes(image, "RGB")
+def test_every_ground_and_rock_has_a_grain_of_its_own():
+    for name in (*GROUNDS, *ROUGH):
+        assert any(word in name for word, _ in textures.GRAINS), name
+    assert set(textures.ROCKS) == {*ROCKS, *STRANGE_ROCKS}
 
-    glyphs = ".#&*-~\">:;^=+"  # all one grey, so only shape and brightness differ
-    assert {m.glyph for n in range(300) for m in nature(7, n).materials} == set(glyphs)
-    assert len({picture(g, state) for g in glyphs for state in range(3)}) == 3 * len(glyphs)
+
+def picture(rows: list[str], materials: dict, size: int = 24):
+    """What `tiles` paints for a map drawn as letters."""
+    wide, side = len(rows[0]) + 2 * tiles.MARGIN, " " * tiles.MARGIN
+    empty = [" " * wide] * tiles.MARGIN
+    known = {"left": 0, "top": 0, "tiles": [*empty, *(side + row + side for row in rows), *empty]}
+    surface = pg.Surface((len(rows[0]) * size, len(rows) * size))
+    tiles.draw(surface, known, materials, size, surface.get_rect(), (-tiles.MARGIN * size,) * 2)
+    return surface
+
+
+def material(name="thing", form="ground", colour=(120, 120, 120), accent=None, look="") -> dict:
+    return {"name": name, "form": form, "glyph": FORMS[form], "colour": colour, "accent": accent, "look": look}
+
+
+def test_every_form_can_be_drawn_and_told_apart(pygame_ready):
+    assert {m.form for n in range(300) for m in nature(7, n).materials} == set(FORMS)
+    seen = set()
+    for form in FORMS:  # all of one grey, so only shape and brightness differ
+        things = {"A": material("soil"), "B": material("thing", form)}
+        for rows in (["AAA", "ABA", "AAA"], ["aaa", "aba", "aaa"]):
+            seen.add(pg.image.tobytes(picture(rows, things), "RGB"))
+        assert tiles.sample(things["B"], 20, 24).get_size() == (20, 20)
+    assert len(seen) == 2 * len(FORMS)
+
+
+@pytest.mark.parametrize("form", sorted(plants.STANDING - {"portal", "crystal"}))
+def test_species_of_one_form_differ_in_shape(form, pygame_ready):
+    keys_ = [plants.key_of(material(name, form, accent=(90, 90, 90))) for name in ("first", "second")]
+    one, other = (pg.image.tobytes(plants.picture(key, 0, 40), "RGBA") for key in keys_)
+    assert one != other
+    assert one == pg.image.tobytes(plants.picture(keys_[0], 0, 40), "RGBA")
+    assert one != pg.image.tobytes(plants.picture(keys_[0], 1, 40), "RGBA")  # nor are two of a kind alike
+
+
+def test_the_middle_of_a_cell_shows_what_is_there(pygame_ready):
+    """Borders wander, but never so far that a wall seems open or a floor seems shut."""
+    size, things = 24, {"A": material("clay", colour=(60, 60, 60)), "B": material("x", "rock", (250, 250, 250))}
+    rows = ["".join("AB"[tiles.textures.seed_of(x, y) % 3 == 0] for x in range(24)) for y in range(20)]
+    surface = picture(rows, things, size)
+    floor, wall = [], []
+    for y, row in enumerate(rows[:-1]):
+        for x, letter in enumerate(row):
+            light = textures.brightness(surface.get_at((x * size + size // 2, y * size + size // 2)))
+            (wall if letter == "B" else floor).append(light)
+    assert max(floor) < 78 < 85 < min(wall)
+
+
+def test_what_is_remembered_is_darker_but_readable(pygame_ready):
+    things = {"A": material("clay", colour=(150, 120, 90)), "B": material("x", "rock", (190, 180, 160))}
+    seen, kept = picture(["AABB"] * 4, things), picture(["aabb"] * 4, things)
+
+    def light(surface, cell):
+        return textures.brightness(pg.transform.average_color(surface, (cell * 24, 24, 24, 24)))
+
+    for cell in (0, 3):
+        assert light(kept, cell) < 0.75 * light(seen, cell)
+    assert light(kept, 3) > 1.3 * light(kept, 0)
+
+
+def test_the_land_looks_the_same_however_one_came_there(path, pygame_ready):
+    """Blocks are painted again only in part, which must not leave seams."""
+    screen = PlayScreen(Session.start(7, path))
+    screen.session.debug("world", 14)
+    bot = WalkerBot(3)
+    for _ in range(25):
+        screen.session.step(bot(screen.session.view))
+        walked = pixels(screen)
+    tiles.forget()
+    fresh = pixels(screen)
+    assert max(abs(a - b) for a, b in zip(walked, fresh, strict=True)) <= 24
+
+
+def test_what_is_remembered_keeps_its_look_from_frame_to_frame(pygame_ready):
+    things = {"A": material("clay", colour=(150, 120, 90)), "B": material("x", "rock", (190, 180, 160))}
+    rows = ["aAbb", "aabB", "AAaa", " aab"]
+    first = pg.image.tobytes(picture(rows, things), "RGB")
+    for _ in range(4):
+        picture(["Abba", "a bb", "BAAa", "bbaa"], things)  # on the same scratch sheet
+        assert pg.image.tobytes(picture(rows, things), "RGB") == first
+
+
+def test_the_map_does_not_depend_on_the_window_around_it(pygame_ready):
+    things = {"A": material("clay", colour=(150, 120, 90)), "B": material("x", "rock", (190, 180, 160))}
+    rows = ["aAbb", "aabB", "AAaa", " aab"]
+    alone, size, more = picture(rows, things), 24, tiles.MARGIN
+    empty = [" " * (4 + 2 * more)] * more
+    known = {"left": 0, "top": 0, "tiles": [*empty, *(f"{' ' * more}{row}{' ' * more}" for row in rows), *empty]}
+    window_ = pg.Surface((150, 130))
+    area = pg.Rect(7, 11, 96, 96)
+    tiles.draw(window_, known, things, size, area, (7 - more * size, 11 - more * size))
+    assert pg.image.tobytes(window_.subsurface(area).copy(), "RGB") == pg.image.tobytes(alone, "RGB")
+
+
+def test_painting_again_is_not_working_again(path, pygame_ready, monkeypatch):
+    screen = PlayScreen(Session.start(7, path))
+    screen.session.debug("world", 3)
+    first = pixels(screen)
+    assert len(tiles._blocks.kept) < 60
+    monkeypatch.setattr(tiles, "_paint", lambda *args: 1 / 0)
+    assert pixels(screen) == first
 
 
 def test_moods_look_different(pygame_ready):
@@ -707,14 +815,160 @@ def test_moods_look_different(pygame_ready):
         surface = pg.Surface((24, 24))
         creature = {"mood": mood, "colour": (120, 120, 120), "glyph": "r", "hp": 1, "max_hp": 1}
         draw._creature(surface, surface.get_rect(), creature)
-        seen.add(pg.image.tobytes(surface, "RGB"))
+        seen.add(pg.image.tobytes(pg.transform.grayscale(surface), "RGB"))  # told apart without colour
     assert len(seen) == 3
+
+
+# ---- looking around --------------------------------------------------------
+
+
+def look_keys(screen, *presses) -> None:
+    for key, text, mod in presses:
+        screen.key_down(key, text, mod, 0.0)
+
+
+def test_the_keys_for_looking():
+    shift = pg.KMOD_LSHIFT
+    assert look_command(pg.K_l) == look_command(pg.K_RIGHT) == ("eye", "e", 1)
+    assert look_command(pg.K_l, "L", shift) == ("eye", "e", 5) and look_command(pg.K_y) == ("eye", "nw", 1)
+    assert look_command(pg.K_TAB, "\t") == ("sight", 1) and look_command(pg.K_TAB, "", shift) == ("sight", -1)
+    assert look_command(pg.K_ESCAPE) == look_command(pg.K_x, "x") == look_command(pg.K_SEMICOLON, ";") == ("look",)
+    for key, text in ((pg.K_SPACE, " "), (pg.K_PERIOD, "."), (pg.K_RETURN, "\r"), (pg.K_PERIOD, ">"), (pg.K_r, "r")):
+        assert look_command(key, text) is None  # nothing that plays a turn
+
+
+def test_looking_takes_no_turn_and_leaves_the_save_alone(path, pygame_ready):
+    screen = PlayScreen(Session.start(7, path))
+    game, file = screen.session.game, path.read_bytes()
+    before = pixels(screen)
+    state = game.fingerprint()
+    screen.key_down(pg.K_x, "x", 0, 0.0)
+    looking = pixels(screen)
+    assert looking != before and "standing here" in screen.scene(9, 9).look["text"]
+    look_keys(screen, (pg.K_l, "l", 0), (pg.K_RIGHT, "", pg.KMOD_LSHIFT), (pg.K_k, "k", 0), (pg.K_SPACE, " ", 0),
+              (pg.K_RETURN, "\r", 0), (pg.K_PERIOD, ">", pg.KMOD_LSHIFT), (pg.K_TAB, "\t", 0), (pg.K_TAB, "", 1))
+    screen.tick(9.0)  # a held key goes on moving the eye, and nothing else
+    pixels(screen)
+    assert screen.mouse is None and screen.cursor
+    screen.key_down(pg.K_ESCAPE, "", 0, 9.0)
+    assert screen.cursor is None and pixels(screen) == before
+    screen.session.save()
+    assert (game.log, game.turn, game.fingerprint()) == ([], 0, state) and path.read_bytes() == file
+    screen.key_down(pg.K_l, "l", 0, 9.0)  # and now it moves again
+    assert game.log == [("move", "e")]
+
+
+def test_the_eye_stays_on_the_map(path, pygame_ready):
+    screen = PlayScreen(Session.start(7, path))
+    pixels(screen)
+    across, down = screen.layout.reach
+    screen.key_down(pg.K_x, "x", 0, 0.0)
+    for _ in range(20):
+        screen.key_down(pg.K_n, "N", pg.KMOD_LSHIFT, 0.0)
+    assert (screen.cursor.x, screen.cursor.y) == (16 + across, 16 + down)
+    look = screen.scene(screen.layout.columns, screen.layout.rows).look
+    assert look["where"] == f"{max(across, down)} steps away: {across} east, {down} south"
+
+
+def test_looking_tells_where_and_what(path):
+    session = Session.start(7, path)
+    session.debug("spawn", "goblin", 18, 15)
+    view = session.view
+    look = describe(view, 18, 15)
+    assert look["where"] == "2 steps away: 2 east, 1 north" and "goblin" in look["text"]
+    assert describe(view, 17, 16)["where"] == "1 step away: 1 east"
+    assert describe(view, 16, 16)["where"] == "Here"
+    assert describe(view, 500, 500)["text"] == describe(view, 16, 2)["text"] == "You have not seen that place."
+    for _ in range(12):
+        session.step(WalkerBot(5)(session.view))
+    session.debug("teleport", 16, 16)
+    session.debug("reveal")
+    assert "You remember this" in describe(observe(session.game, 61, 61), 40, 16)["text"]
+
+
+def test_tab_goes_round_what_is_worth_a_look(path):
+    session = Session.start(7, path)
+    session.debug("world", 16)
+    session.debug("spawn", "goblin", 18, 16)
+    session.debug("teleport", 15, 16)  # off the portal, which then is worth a look itself
+    view = session.view
+    stops = sights(view)
+    creatures = [(c["x"], c["y"]) for c in view["creatures"]]
+    assert stops[: len(creatures)] == creatures and stops[len(creatures)] == (16, 16)
+    assert len(stops) == len(set(stops)) > len(creatures) + 2
+    cursor, reach = Cursor(view), (14, 14)
+    around = []
+    for _ in stops:
+        cursor.jump(view, 1, reach)
+        around.append((cursor.x, cursor.y))
+    assert around == stops
+    cursor.jump(view, 1, reach)
+    assert (cursor.x, cursor.y) == stops[0]
+    cursor.jump(view, -1, reach)
+    assert (cursor.x, cursor.y) == stops[-1]
+
+
+@pytest.mark.parametrize("number", [0, 3, 14])
+def test_looking_tells_nothing_unknown(number, path):
+    """Every word about a cell comes from `observe`, and none about a cell it leaves blank."""
+    session = Session.start(7, path)
+    if number:
+        session.debug("world", number)
+    view = observe(session.game, 41, 41)
+    left, top, rows = view["map"]["left"], view["map"]["top"], view["map"]["tiles"]
+    blank = 0
+    for y, row in enumerate(rows, top):
+        for x, letter in enumerate(row, left):
+            if letter == " ":
+                blank += 1
+                assert describe(view, x, y)["text"] == "You have not seen that place."
+    assert blank > 100
+    assert all(rows[y - top][x - left] != " " for x, y in sights(view))
+    assert "hidden" not in json.dumps(view)
+
+
+def test_the_mouse_shows_a_cell_until_a_key_is_pressed(path, pygame_ready):
+    screen = PlayScreen(Session.start(7, path))
+    before = pixels(screen)
+    x, y = screen.layout.cell_at(screen.layout.columns // 2 + 2, screen.layout.rows // 2 - 1)
+    assert screen.point((x + 3, y + 3)) and not screen.point((x + 4, y + 5))  # the same cell
+    look = screen.scene(screen.layout.columns, screen.layout.rows).look
+    assert (look["x"], look["y"], look["eye"]) == (18, 15, False)
+    assert pixels(screen) != before
+    side = screen.layout.side
+    assert screen.point((side[0] + 5, 5)) and pixels(screen) == before  # beside the map there is nothing to look at
+    screen.point((x + 3, y + 3))
+    screen.key_down(pg.K_LEFT, "", 0, 0.0)
+    assert screen.mouse is None and screen.scene(9, 9).look is None
+    assert screen.session.game.log == [("move", "w")]
+
+
+def test_looking_during_a_playback(pygame_ready):
+    screen = ReplayScreen(Playback(*read(WALKER)), WALKER.name)
+    screen.playback.jump(300)
+    settle(screen.playback)
+    pixels(screen)
+    screen.key_down(pg.K_SPACE, " ", 0, 0.0)
+    screen.key_down(pg.K_x, "x", 0, 0.0)
+    assert not screen.playback.playing  # it holds still while one looks
+    screen.key_down(pg.K_RIGHT, "", 0, 0.0)
+    assert screen.playback.goal == 300 and screen.scene(9, 9).look["where"] == "1 step away: 1 east"
+    p = screen.playback.game.player
+    full = full_view(screen.playback.game, 61, 61)
+    hidden = next((x, y) for y, row in enumerate(full["map"]["hidden"], full["map"]["top"])
+                  for x, letter in enumerate(row, full["map"]["left"])
+                  if letter != " " and abs(x - p.x) <= 9 and abs(y - p.y) <= 9)
+    screen.cursor.x, screen.cursor.y = hidden
+    assert screen.scene(21, 21).look["text"] == "You have not seen that place."
+    screen.full = True
+    assert screen.scene(21, 21).look["text"].endswith("The player does not know this place.")
 
 
 def test_drawing_is_given_no_game(path):
     view = PlayScreen(Session.start(1, path)).scene(21, 21).view
     json.dumps(view)  # plain data all the way down
-    assert (len(view["map"]["rows"][0]), len(view["map"]["rows"])) == (21, 21)
+    more = 2 * tiles.MARGIN  # read, but not shown, so that the land at the edge is drawn as it will stay
+    assert (len(view["map"]["rows"][0]), len(view["map"]["rows"])) == (21 + more, 21 + more)
 
 
 @pytest.mark.parametrize("size", [(1, 1), (300, 200), (640, 480), (1920, 1080)])
@@ -730,6 +984,8 @@ def test_every_scene_can_be_painted(size, path, pygame_ready):
     play.session.problem = "Cannot save: disk full"
     away = PlayScreen(Session.start(9, path.with_name("away.json")))
     away.command(("jump", 1))
+    away.key_down(pg.K_x, "x", 0, 0.0)
+    play.point((60, 60))
     for screen in (play, back, away):
         for zoom in (ZOOMS[0], 0, ZOOMS[-1]):
             screen.zoom = zoom
@@ -756,11 +1012,12 @@ def test_the_command_line(path, capsys, monkeypatch):
     assert str(load(path).seed) in capsys.readouterr().out
 
 
-def test_a_run_from_an_earlier_version_is_kept_and_a_new_one_begun(path, capsys, monkeypatch):
+@pytest.mark.parametrize("version", range(1, FORMAT))
+def test_a_run_from_an_earlier_version_is_kept_and_a_new_one_begun(version, path, capsys, monkeypatch):
     shown = []
     monkeypatch.setattr(window, "run", shown.append)
-    old = json.dumps({"format": 1, "seed": 7, "log": [["wait"]]})
-    for name in ("run-format1.json", "run-format1-2.json"):
+    old = json.dumps({"format": version, "seed": 7, "log": [["wait"]]})
+    for name in (f"run-format{version}.json", f"run-format{version}-2.json"):
         path.write_text(old)
         assert main(["play", "--save", str(path)]) == 0
         assert (path.parent / name).read_text() == old  # neither changed nor lost
@@ -774,7 +1031,9 @@ def test_a_run_from_an_earlier_version_is_kept_and_a_new_one_begun(path, capsys,
 
 
 @pytest.mark.parametrize("text", [
-    "notes", "[]", "", '{"format": 2, "seed": 1, "log": []}', '{"format": 99, "seed": 1, "log": []}', '{"format": 1}',
+    "notes", "[]", "",
+    f'{{"format": {FORMAT}, "seed": 1, "log": []}}',
+    '{"format": 99, "seed": 1, "log": []}', '{"format": 1}',
 ])
 def test_a_damaged_or_unknown_file_is_not_touched(path, text, capsys):
     path.write_text(text)
@@ -792,5 +1051,5 @@ def test_a_refused_step_is_not_hidden(path):
 
 def test_the_help_names_every_command():
     words = " ".join(f"{name} {text}" for name, text in keys.PLAY_HELP)
-    for part in ("y u b n", "Quit", "Attack", "Enter", "PLAYTEST", "wakes you up", "Shift+N"):
+    for part in ("y u b n", "Look around", "mouse", "Quit", "Attack", "Enter", "PLAYTEST", "wakes you up", "Shift+N"):
         assert part in words

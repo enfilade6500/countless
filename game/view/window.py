@@ -11,9 +11,12 @@ from game.core.state import PLAYER_ID
 from . import draw, keys
 from .keys import Held
 from .layout import SMALLEST, ZOOMS, arrange
+from .look import Cursor, describe
 from .playback import Playback, full_view
 from .session import Session, new_seed
+from .tiles import MARGIN
 
+LOOK_HINT = ["Move the eye; shift for 5 cells", "Tab: next creature or thing", "x or Esc: stop looking"]
 POLL = 0.5  # seconds between looks at the run's file, which another program may write
 
 
@@ -30,11 +33,14 @@ class Screen:
         self.zoom = 0
         self.scroll = 0
         self.held = Held()
+        self.cursor: Cursor | None = None  # while looking around with the keyboard
+        self.mouse: tuple[int, int] | None = None  # where it points, until a key is pressed
         self.layout = arrange(*SMALLEST)
 
     def key_down(self, key: int, text: str, mod: int, now: float) -> None:
         self.held.release()
-        command = self.read_key(key, text, mod)
+        self.mouse = None
+        command = keys.look_command(key, text, mod) if self.cursor else self.read_key(key, text, mod)
         if self.help and command != ("quit",):
             self.help = False  # any key closes it, and does nothing else
             return
@@ -51,8 +57,43 @@ class Screen:
                 self.zoom = max(ZOOMS[0], min(ZOOMS[-1], self.zoom + by))
             case ("scroll", by):
                 self.scroll_by(by)
-            case _ if self.command(command):
+            case _ if self.do(command):
                 self.held.press(key, command, now)
+
+    def do(self, command: tuple, repeated: bool = False) -> bool:
+        """Carry a command out. True if it may go on repeating while the key is held."""
+        match command:
+            case ("look",):
+                self.cursor = None if self.cursor else Cursor(self.view(1, 1))
+                return False
+            case ("eye", name, steps):
+                self.cursor.move(self.view(1, 1), name, steps, self.layout.reach)
+                return True
+            case ("sight", by):
+                self.cursor.jump(self.view(self.layout.columns, self.layout.rows), by, self.layout.reach)
+                return True
+        return self.command(command, repeated)
+
+    def point(self, position: tuple[int, int] | None) -> bool:
+        """The mouse has moved there, or away. True if it points at another cell now."""
+        before = self.mouse and self.layout.cell_under(*self.mouse)
+        self.mouse = position
+        return before != (position and self.layout.cell_under(*position))
+
+    def looked_at(self, view: dict) -> dict | None:
+        """What is known of the cell under the mouse, or else under the cursor."""
+        under = self.mouse and self.layout.cell_under(*self.mouse)
+        if under:
+            x, y = (view["x"] + under[0] - self.layout.columns // 2, view["y"] + under[1] - self.layout.rows // 2)
+        elif self.cursor:
+            self.cursor.keep(view, self.layout.reach)
+            x, y = self.cursor.x, self.cursor.y
+        else:
+            return None
+        return describe(view, x, y) | {"eye": not under}
+
+    def help_shown(self) -> list[tuple[str, str]] | None:
+        return None if not self.help else keys.LOOK_HELP if self.cursor else self.help_lines
 
     def scroll_by(self, lines: int) -> None:
         self.scroll = max(0, min(self.scroll + lines, self.message_count()))
@@ -63,11 +104,15 @@ class Screen:
 
     # For subclasses.
 
+    def view(self, columns: int, rows: int) -> dict:
+        """What is known now, on a map of this size."""
+        raise NotImplementedError
+
     def read_key(self, key: int, text: str, mod: int) -> tuple | None:
         raise NotImplementedError
 
     def command(self, command: tuple, repeated: bool = False) -> bool:
-        """Carry a command out. True if it may go on repeating while the key is held."""
+        """The same for the commands of this screen alone."""
         raise NotImplementedError
 
     def click(self, position: tuple[int, int]) -> None:
@@ -145,7 +190,7 @@ class PlayScreen(Screen):
         changed = False
         command = self.held.due(now)
         if command:
-            if not self.command(command, repeated=True):
+            if not self.do(command, repeated=True):
                 self.held.release()
             changed = True
         session = self.session
@@ -162,17 +207,24 @@ class PlayScreen(Screen):
     def message_count(self):
         return len(self.session.messages)
 
+    def view(self, columns, rows):
+        return observe(self.session.game, columns, rows)
+
     def scene(self, columns, rows):
         session = self.session
-        view = observe(session.game, columns, rows)
+        view = self.view(columns + 2 * MARGIN, rows + 2 * MARGIN)
         return draw.Scene(
             view=view,
+            look=self.looked_at(view),
+            looking=self.cursor is not None,
             messages=session.messages,
             scroll=self.scroll,
-            hint=["< and >: playtest, other worlds", f"Seed {session.game.seed}", "?: help, q: quit"],
+            hint=LOOK_HINT if self.cursor else
+                 ["x or mouse: look around", "< and >: playtest, other worlds", f"Seed {session.game.seed}",
+                  "?: help, q: quit"],
             compass=True,
             warning=session.problem,
-            help=self.help_lines if self.help else None,
+            help=self.help_shown(),
             prompt="Enter: step into the portal" if ("enter",) in view["legal_actions"] else None,
             banner=self.banner,
             ending=[] if view["alive"] else self._ending(view),
@@ -202,7 +254,10 @@ class ReplayScreen(Screen):
         self._last: float | None = None  # when the last tick was
 
     def read_key(self, key, text, mod):
-        return keys.replay_command(key, text, mod)
+        command = keys.replay_command(key, text, mod)
+        if command == ("look",):
+            self.playback.playing = False  # hold still while one looks
+        return command
 
     def command(self, command, repeated=False):
         playback = self.playback
@@ -234,7 +289,7 @@ class ReplayScreen(Screen):
         self._last = now
         command = self.held.due(now)
         if command:
-            self.command(command, repeated=True)
+            self.do(command, repeated=True)
         was_playing = self.playback.playing
         moved = self.playback.tick(elapsed)
         return moved or bool(command) or self.playback.playing != was_playing
@@ -250,22 +305,29 @@ class ReplayScreen(Screen):
     def message_count(self):
         return len(self.playback.messages)
 
+    def view(self, columns, rows):
+        return (full_view if self.full else observe)(self.playback.game, columns, rows)
+
     def scene(self, columns, rows):
         p = self.playback
-        view = (full_view if self.full else observe)(p.game, columns, rows)
+        view = self.view(columns + 2 * MARGIN, rows + 2 * MARGIN)
         return draw.Scene(
             view=view,
+            look=self.looked_at(view),
+            looking=self.cursor is not None,
             # The panel holds far fewer than 50 lines, and a long run has thousands.
             messages=[(turn, text) for _, turn, text in p.messages[-(self.scroll + 50) :]],
             scroll=self.scroll,
-            hint=[self.name, f"Seed {p.game.seed}", "space: play", "f: full state", "?: help, q: quit"],
+            hint=LOOK_HINT if self.cursor else
+                 [self.name, f"Seed {p.game.seed}", "space: play, f: full state", "x or mouse: look around",
+                  "?: help, q: quit"],
             full=self.full,
             banner=_arrival(p.arrived()) if p.arrived() else None,
             progress={
                 "position": p.position, "end": p.end, "playing": p.playing, "speed": p.speed,
                 "expected": p.expected, "matches": p.matches, "verdict": p.verdict(),
             },
-            help=self.help_lines if self.help else None,
+            help=self.help_shown(),
         )
 
 
@@ -295,7 +357,7 @@ def run(screen: Screen, size: tuple[int, int] | None = None) -> None:
 def _first_size() -> tuple[int, int]:
     """Most of the desktop, so that text starts out larger on a screen with more pixels."""
     width, height = pg.display.get_desktop_sizes()[0]
-    return max(SMALLEST[0], width * 3 // 4), max(SMALLEST[1], height * 3 // 4)
+    return max(SMALLEST[0], width * 5 // 6), max(SMALLEST[1], height * 5 // 6)
 
 
 def _loop(screen: Screen) -> None:
@@ -330,6 +392,10 @@ def _handle(screen: Screen, event: pg.event.Event) -> bool:
         screen.scroll_by(event.y)
     elif event.type == pg.MOUSEBUTTONDOWN and event.button == 1:
         screen.click(event.pos)
+    elif event.type == pg.MOUSEMOTION:
+        return screen.point(event.pos)
+    elif event.type == pg.WINDOWLEAVE:
+        return screen.point(None)
     else:
         return event.type in (pg.VIDEORESIZE, pg.WINDOWSIZECHANGED, pg.WINDOWEXPOSED)
     return True
