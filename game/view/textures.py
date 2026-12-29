@@ -43,7 +43,7 @@ def ground_tone(colour: Colour) -> Colour:
     """Ground keeps its hue and its place between dark and light, but stays below what stands on it."""
     light = brightness(colour)
     # Snow must still look like snow, so the brightest grounds are held back less.
-    return toned(colour, 24 + 0.46 * light + 0.4 * max(0.0, light - 160), 0.8)
+    return toned(colour, min(152, 24 + 0.46 * light + 0.4 * max(0.0, light - 160)), 0.8)
 
 
 def rock_tone(colour: Colour) -> Colour:

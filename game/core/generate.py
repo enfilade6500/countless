@@ -57,7 +57,7 @@ def _terrain(world: Nature, cx: int, cy: int) -> tuple[np.ndarray, np.ndarray]:
             # Plants of a kind stand together: thick in some places, missing in others.
             low = world.materials[code].walk
             groves = _field(key, f"groves {code}", x, y, 8 if low else 16)
-            thick = np.minimum(common * groves**3 >> 21, 170 if low else 120)
+            thick = np.minimum(common * (groves**3 >> 8) >> 13, 170 if low else 120)
             made[_noise(key, f"plant {code}", cx, cy) < thick] = code
         made[_solid(key, b, cx, cy)] = b.solid
         here = biome == i

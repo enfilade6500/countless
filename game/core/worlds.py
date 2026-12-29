@@ -270,7 +270,7 @@ def _water(rng: Rng, palette: _Palette, climate: str) -> dict:
             ("milky water", (138, 166, 168), "milky blue"),
         ))
         element, harm = "", 0
-        if rng.below(12) == 0:  # hot springs, or worse
+        if rng.below(24) == 0:  # hot springs, or worse
             element, harm = pick(rng, (("heat", 1), ("acid", 1)))
             look = {"heat": "steaming", "acid": "sharp-smelling"}[element]
         colour = vary(rng, colour, 8)
@@ -282,5 +282,5 @@ def _water(rng: Rng, palette: _Palette, climate: str) -> dict:
                          "underground": ("cave silt",)}
         shore = palette.of(GROUNDS, pick(rng, banks.get(climate, ("gravel", "grey sand", "sand", "clay"))), "ground")
     river = rng.between(3, 9) if rng.below(5) < 2 else 0
-    sea = 0 if river and rng.below(3) == 0 else pick(rng, (70, 80, 90, 100, 112, 128))
+    sea = 0 if river and rng.below(3) == 0 else pick(rng, (70, 80, 90, 100, 108, 118))
     return {"shallow": palette.add(shallow), "deep": palette.add(deep), "shore": shore, "sea": sea, "river": river}

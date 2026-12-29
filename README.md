@@ -35,7 +35,7 @@ python -m game.view play --seed 7 --save saves/mine.json
 python -m game.view replay saves/run.json   # watch a run again; also takes tests/replays/*.json
 ```
 
-Move with the arrows, the numpad or `h j k l`, and diagonally with `y u b n`. Enter steps into a portal, and `>` and `<` jump to the next and previous world for playtesting. Press `?` for all keys. The run is the same file the text commands use, so you can take over from an LLM, or watch it play while the window is open.
+Move with the arrows, the numpad or `h j k l`, and diagonally with `y u b n`. Enter steps into a portal, and `>` and `<` jump to the next and previous world for playtesting. Point the mouse at anything, or press `x`, to look at it from afar. Press `?` for all keys. The run is the same file the text commands use, so you can take over from an LLM, or watch it play while the window is open.
 
 ## Use it from code
 

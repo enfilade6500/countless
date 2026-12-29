@@ -10,7 +10,7 @@ game/agent/   text view and command line
 game/view/    pygame-ce window: play with the keyboard, play recordings back
 game/testkit/ scenarios, consistency checker, bots, batches, reports, benchmark
 scenarios/    situations drawn as text, for the test kit
-tests/        tests, regression replays
+tests/        tests, regression replays; test_lands.py is about terrain, plants and names
 ```
 
 ## Commands
@@ -23,6 +23,7 @@ python -m tests.replays check        regression replays alone
 python -m game.testkit --help        play with nobody at the keyboard; see below
 python -m game.testkit bench         turns per second
 python -m game new --seed 7          play; see python -m game --help
+python -m game look 20 14            describe a place from afar
 python -m game next                  jump to the next world, or prev, for playtesting
 python -m game.view                  play the same run in a window
 python -m game.view replay FILE      play back a save or a tests/replays file
@@ -47,7 +48,7 @@ python -m game.view replay FILE      play back a save or a tests/replays file
 ## Rules for the viewer
 
 - It holds no rules. Playing, it draws from `observe` alone and acts through `Game.step`. The only `Game.debug` it uses is the playtest jump between worlds.
-- `session`, `playback` and `layout` must not import pygame. Put decisions there or in `keys`, and test them without a window.
+- `session`, `playback`, `layout` and `look` must not import pygame. Put decisions there or in `keys`, and test them without a window.
 - Check a change to the look by painting to a file (`SDL_VIDEODRIVER=dummy`) at 640 x 480 and 1920 x 1080.
 
 ## When a feature is finished

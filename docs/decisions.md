@@ -38,6 +38,12 @@ The consequence is that nothing happens between frozen chunks: no migration, no 
 
 **Land comes from geography.** A world has a climate, two kinds of bedrock and a few kinds of country that occur in that climate (`lands.py`). Height decides what lies under water and what is bare rock. Rivers follow a line through a second field. Soils, plants and names follow from these. An earlier version drew substances at random, which felt like a toy.
 
+**The land is fitted around the gate** within 40 cells, so that nobody arrives in a lake or inside a cliff.
+
+**Ways that connect the land look like land.** Through deep water they are shoals, through rock uneven clefts. Cut-off pieces of 16 cells or more get a way of their own, smaller ones are closed, and islets under 8 cells are washed away.
+
+**The player sees further than creatures notice.** Outdoors one sees 11 to 15 cells, while a creature notices at 10 at most. So one can choose to go round.
+
 **Every plant is made up, within its climate.** `flora.py` gives each world at most eight, each with a form, a name, colours and a description that agree with each other. Plants gather in groves and patches.
 
 **Things that look natural behave naturally.** Thorns scratch, mud slows, lava burns, and one can tell by looking. Herbs, ferns and fungi may do something hidden. What it is, is told only once the player has stood there. That knowledge belongs to the world and is part of the state.
@@ -112,21 +118,15 @@ Phase 3. `game/testkit/` plays the game with nobody watching. It depends on the 
 
 **The test suite guards speed by counting work, not time.** It counts the lines of Python that run in a turn, which is the same on any machine. It does not see time spent inside numpy or tcod; the benchmark does.
 
-**Surveys judge worlds.** `survey` puts explorers in a run of worlds and prints one line for each: what it is like, how many lived, and what killed the rest. It tells everything, so it is for the developer, not the player.
+**Surveys judge worlds.** `survey` puts explorers in a run of worlds and prints two lines for each: what it is like, how many lived, and what killed the rest. It tells everything, so it is for the developer, not the player.
 
 **Batches stop at the first death**, so that lifespans can be compared. `--waking` plays on. The explorer fights only what hunts it, avoids ground it has found harmful, takes a portal after 150 turns, and leaves by the gate after dying twice in a world. The `resident` bot is the same but never leaves, which suits judging one world.
 
 ### What the bots show
 
-200 games each, up to 1,000 turns, starting in random worlds and playing on after death, December 2026.
+150 games each, up to 800 turns, starting in random worlds and playing on after death, December 2026. 74 random bots never died and 50 explorers, who go looking for trouble. Archers, drakes and wolves kill most.
 
-| Bot | Never died | Turns per death | Worst killer |
-| --- | --- | --- | --- |
-| random | 62 | 328 | the ground |
-| explorer | 68 | 803 | priests, which shoot |
-| walker, fights whatever is next to it | 44 | 116 | the ground |
-
-Worlds 1 to 24 of seed 7, by the share of 8 explorers alive after 500 turns: all in 6 worlds, over two thirds in 6, over a third in 5, some in 6, none in 1. So difficulty is spread widely, as intended.
+Worlds 1 to 40 of seed 7, by the share of 6 explorers alive after 400 turns: all in 13 worlds, over two thirds in 4, over a third in 10, some in 6, none in 7. So difficulty is spread widely, as intended.
 
 ## Speed
 
@@ -134,17 +134,17 @@ Turns per second on one core of a shared cloud machine, CPython 3.13, from `pyth
 
 | Situation | Turns per second |
 | --- | --- |
-| Walking and fighting, at home | 10,900 |
-| The same, in 10 other worlds | 7,100 |
-| The slowest of those | 3,000 |
-| With a fingerprint every turn, at home | 4,900 |
-| With the player's view every turn, at home | 3,500 |
-| Hunted by 20 creatures, always moving | 3,300 |
-| A batch game: random bot, checked every turn | 3,400 |
-| A batch game: explorer bot, checked every turn | 2,000 |
-| Standing still, fingerprint every turn, 9 chunks explored | 17,600 |
-| The same, 1,089 chunks explored | 14,400 |
+| Walking and fighting, at home | 13,700 |
+| The same, in 10 other worlds | 6,200 |
+| The slowest of those | 4,000 |
+| With a fingerprint every turn, at home | 8,500 |
+| With the player's view every turn, at home | 8,000 |
+| Hunted by 20 creatures, always moving | 7,300 |
+| A batch game: random bot, checked every turn | 3,900 |
+| A batch game: explorer bot, checked every turn | 2,100 |
+| Standing still, fingerprint every turn, 9 chunks explored | 18,300 |
+| The same, 1,089 chunks explored | 16,300 |
 
-The version before worlds ran 14,400 walking and fighting and 8,800 hunted on the same machine that day. The rest went to more creatures and more thinking by each. The turn step has no single hot spot left.
+Other worlds are slower because more creatures live there, one sees further, and land takes about a millisecond a chunk to make. The turn step has no single hot spot left.
 
 The proposal guessed 10,000. The player's view used to be the slowest part, at 130 microseconds. It is now built on whole arrays in about 20, with identical output.

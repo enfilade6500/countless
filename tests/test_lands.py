@@ -471,7 +471,7 @@ def test_no_field_can_overflow_32_bits():
         assert _field(1, "x", 0, 0, step).dtype == np.int32
         assert 255 * step * step < 2**31
     most = max(common for number in range(400) for b in nature(SEED, number).biomes for _, common in b.plants)
-    assert most * 255**3 < 2**31
+    assert 255**3 < 2**31 and most * (255**3 >> 8) < 2**31
 
 
 def test_a_field_is_what_its_formula_says():
