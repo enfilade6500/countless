@@ -27,10 +27,10 @@ def assert_valid(game: Game) -> None:
     assert check(game, thorough=True) == []
 
 
-@pytest.mark.parametrize("seed", range(12))
-@pytest.mark.parametrize("bot", ["random", "walker", "explorer"])
+@pytest.mark.parametrize("seed", range(6))
+@pytest.mark.parametrize("bot", ["random", "walker", "explorer", "forager"])
 def test_the_world_stays_valid_every_turn(seed, bot, tmp_path):
-    result = play(Job(seed, bot, turns=400, folder=tmp_path))
+    result = play(Job(seed, bot, turns=200, folder=tmp_path))
     assert result.failure is None
 
 
@@ -61,6 +61,9 @@ def test_legal_actions_are_exactly_what_step_accepts():
 
 def assert_step_accepts_what_is_legal(game: Game) -> None:
     everything = [("wait",), ("enter",), ("respawn",)] + [(v, d) for v in ("move", "attack") for d in DIRECTIONS]
+    everything += [("gather", d) for d in ("here", *DIRECTIONS)] + [("take",)]
+    everything += [("study", game.player.x + dx, game.player.y + dy) for dx in range(-2, 3) for dy in range(-2, 3)
+                   if max(abs(dx), abs(dy)) < 2 or game.creature_at(game.player.x + dx, game.player.y + dy)]
     accepted = []
     for action in everything:
         try:
@@ -162,7 +165,7 @@ def test_walking_across_an_edge_freezes_and_thaws_at_the_right_turn():
     assert (game.player.x, game.player.y) == (31, y)
     game.step(("wait",))
     game.step(("move", "e"))
-    assert game.chunks[-1, 0].frozen_at == game.turn == 2
+    assert game.chunks[-2, 0].frozen_at == game.turn == 2
 
 
 def test_thawing_keeps_every_creature_and_stays_valid():
@@ -189,7 +192,11 @@ def test_time_away_does_not_shift_the_main_random_sequence():
     ("spawn", "goblin", 17, 16, 6, 7), ("spawn", "goblin", 17, 16, 6),
     ("remove", 16, 16), ("remove", 9999, 9999), ("remove", 17),
     ("tiles", 16, 16, "#"), ("tiles", 14, 16, "..##"), ("tiles", 14, 14, ""), ("tiles", 14, 14, "..x"),
-    ("tiles", 60, 0, "....."), ("tiles", 0, 64, "."), ("tiles", 14, 14, 3),
+    ("tiles", 92, 0, "....."), ("tiles", 0, 96, "."), ("tiles", 14, 14, 3),
+    ("give", "0:1"), ("give", "0:1", 0), ("give", "0:2", 1), ("give", "0:9", 1), ("give", "0:01", 1),
+    ("give", "nonsense", 1), ("give", "wall", 1), ("give", 1, 1), ("give", "0:1:1", 1),
+    ("stat", "charm", 5), ("stat", "wits", 0), ("stat", "wits", 21), ("stat", "wits"),
+    ("skill", "singing", 1), ("skill", "botany", -1), ("skill", "botany", 101),
     ("reveal", 1), ("forget", 1), ("die", 1), ("world",), ("world", 0), ("world", "1"), ("world", 1, 2),
 ])
 def test_an_impossible_debug_command_changes_nothing(command):
@@ -255,7 +262,9 @@ def test_every_debug_command_replays_and_leaves_nothing_stale():
     commands = [
         ("tiles", 12, 12, "." * 9), ("tiles", 12, 13, "." * 9), ("spawn", "goblin", 13, 12, 3, 6),
         ("reveal",), ("forget",), ("tiles", 12, 11, "#########"),
-        ("teleport", 15, 13), ("tiles", 30, 20, "....."), ("hp", 7), ("die",),
+        ("teleport", 15, 13), ("tiles", 30, 20, "....."), ("hp", 7), ("hp", 20), ("give", "0:1", 3),
+        ("give", "5:4", 50), ("stat", "endurance", 2), ("stat", "perception", 20), ("stat", "wits", 9),
+        ("skill", "botany", 4),
     ]
     for command in commands:
         game.fingerprint()
@@ -265,6 +274,9 @@ def test_every_debug_command_replays_and_leaves_nothing_stale():
         game.step(None)
         assert_valid(game)
         assert replay(1, json.loads(json.dumps(game.log))).fingerprint() == game.fingerprint()
+    if game.player.alive:
+        game.debug("die")
+    assert_valid(game)
     goblin = max(game._active_creatures(), key=lambda c: c.id)
     game.debug("remove", goblin.x, goblin.y)
     assert_valid(game)

@@ -42,12 +42,28 @@ RECIPES = {
             50: [["world", 12]],
         },
     },
+    # A character that begins as somebody, and gathers, carries, eats, studies and grows. Weak eyes and arms
+    # grow soonest, so that gathering changes what it sees and carries on the way.
+    "living": {
+        "seed": 5, "bot": "forager", "turns": 900, "background": "herbalist",
+        "debug": {
+            2: [["world", 5], ["stat", "strength", 1], ["stat", "perception", 2], ["skill", "athletics", 3]],
+            400: [["give", "0:0", 14], ["give", "5:3", 2]],
+            600: [["world", 8], ["hp", 6]],
+        },
+    },
+    # Every verb there is, in no sensible order.
+    "every_verb": {"seed": 31, "bot": "random", "turns": 800, "background": "quarrier", "debug": {
+        1: [["world", 2]], 400: [["world", 21], ["give", "2:4", 30]],
+    }},
 }
 
 
 def record(recipe: dict) -> dict:
     """Play a recipe with the current rules."""
     game = Game(recipe["seed"])
+    if "background" in recipe:
+        game.begin(recipe["background"])
     bot = BOTS[recipe["bot"]](recipe["seed"])
     for turn in range(recipe["turns"]):
         if game.player.alive:

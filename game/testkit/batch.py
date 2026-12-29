@@ -10,7 +10,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from time import perf_counter
 
-from game.core import Game, observe
+from game.core import Game, doing, observe
+from game.core.character import BACKGROUNDS, SKILLS
+from game.core.kinds import craft_of
 from game.core.rng import derive
 from game.core.rules import CHUNK
 from game.core.state import PLAYER_ID
@@ -21,7 +23,7 @@ from .checker import Checker
 from .scenario import build
 
 FAILURE_FOLDER = Path("saves/failures")
-GROUND = " (ground)"
+GROUND, FOOD = " (ground)", " (food)"
 
 
 RANDOM = "random"
@@ -45,9 +47,19 @@ class Job:
     world: int | str | None = None  # start in that one, or with "random" in one that depends on the seed
     waking: bool = False  # play on after a death; normally the first one ends the game
     bot_seed: int | None = None  # the game's own seed if left out
+    background: str | None = None  # who the player was, or with "random" somebody who depends on the seed
+    marks: tuple[int, ...] = ()  # turns at which to note how far the character has come
 
     def start(self) -> Game:
-        game = Game(self.seed) if self.setup is None else build(seed=self.seed, **self.setup)
+        background = self.background
+        if background == RANDOM:
+            background = list(BACKGROUNDS)[derive(self.seed, "batch background") % len(BACKGROUNDS)]
+        if self.setup is None:
+            game = Game(self.seed)
+            if background:
+                game.begin(background)
+        else:
+            game = build(seed=self.seed, background=background, **self.setup)
         world = random_world(self.seed) if self.world == RANDOM else self.world
         if world is not None and world != game.world.number:
             game.debug("world", world)
@@ -73,6 +85,10 @@ class Result:
     chunks: int = 0  # chunks the player set foot in
     distance: int = 0  # furthest from where it first stood in a world, in steps
     events: dict[str, int] = field(default_factory=dict)  # how many of each type
+    stats: dict[str, int] = field(default_factory=dict)  # base stats at the end
+    skills: dict[str, int] = field(default_factory=dict)  # levels at the end, those above 0
+    gathered: dict[str, int] = field(default_factory=dict)  # pieces, by what they are: see `_sort_of`
+    growth: dict[int, dict] = field(default_factory=dict)  # by the turn asked for in `marks`: stats and skills then
     failure: dict | None = None  # turn, problems, file
     seconds: float = field(default=0.0, compare=False)
 
@@ -89,10 +105,22 @@ class Result:
         return asdict(self)
 
 
+def _sort_of(material) -> str:
+    if material.form in ("ground", "rough"):
+        return "soil"
+    return {"woodcutting": "wood", "quarrying": "stone", "foraging": "plants"}[craft_of(material.form)]
+
+
+def _so_far(game: Game) -> dict:
+    character = game.character
+    levels = {name: character.level(name) for name in SKILLS}
+    return {"stats": dict(character.stats), "skills": {name: level for name, level in levels.items() if level}}
+
+
 def play(job: Job) -> Result:
     """Play one game. Whatever goes wrong ends up in the result, never as an exception."""
     result = Result(job.seed)
-    kills, killers, events = Counter(), Counter(), Counter()
+    kills, killers, events, gathered = Counter(), Counter(), Counter(), Counter()
     entered, began = set(), {}  # chunks, and where it first stood in each world
     game = checker = None
     played = turn = 0  # log entries before the turn being played, and its number
@@ -114,13 +142,17 @@ def play(job: Job) -> Result:
             action = None if job.away else bot(observe(game))
             deciding = False
             entry = [action]
-            for event in game.step(action):
+            happened = game.step(action)
+            ate = any(event["type"] == "eat" and event["damage"] for event in happened)
+            for event in happened:
                 events[event["type"]] += 1
+                if event["type"] == "gather":
+                    gathered[_sort_of(doing.material_of(game, event["item"])[0])] += event["count"]
                 if event["type"] == "death":
                     if event["id"] == PLAYER_ID:
-                        # Ground kills too. Its name says so, because reports group creatures by their last word.
+                        # Ground and food kill too. Their names say so, because reports group by the last word.
                         by_creature = event["killer"] in game.nature.species
-                        killers[event["killer"] + ("" if by_creature else GROUND)] += 1
+                        killers[event["killer"] + ("" if by_creature else FOOD if ate else GROUND)] += 1
                         if result.first_death is None:
                             result.first_death = game.turn
                     elif event["killer"] == "you":
@@ -131,6 +163,9 @@ def play(job: Job) -> Result:
             entered.add((number, player.x // CHUNK, player.y // CHUNK))
             x, y = began.setdefault(number, (player.x, player.y))
             result.distance = max(result.distance, abs(player.x - x), abs(player.y - y))
+            for mark in job.marks[len(result.growth) :]:
+                if game.turn >= mark:
+                    result.growth[mark] = _so_far(game)
             if checker:
                 problems = checker()
     except Exception as error:
@@ -138,9 +173,10 @@ def play(job: Job) -> Result:
     result.seconds = perf_counter() - start
     result.kills, result.events = dict(sorted(kills.items())), dict(sorted(events.items()))
     result.killers, result.worlds = dict(sorted(killers.items())), list(began)
-    result.chunks = len(entered)
+    result.chunks, result.gathered = len(entered), dict(sorted(gathered.items()))
     if game is not None:
         result.turns, result.alive, result.hp = game.turn, game.player.alive, game.player.hp
+        vars(result).update(_so_far(game))
         result.creatures = sum(len(chunk.creatures) for chunk in game._active.values())
     if problems:
         thorough_from = None
@@ -179,7 +215,8 @@ def _record(job: Job, game: Game | None, played: int, turn: int, entry: list, pr
 
 def run_batch(bot: str, games: int = 100, turns: int = 2000, first_seed: int = 1, workers: int = 1,
               setup: dict | None = None, checking: bool = True, away: bool = False,
-              folder: Path = FAILURE_FOLDER, world: int | str | None = None, waking: bool = False) -> list[Result]:
+              folder: Path = FAILURE_FOLDER, world: int | str | None = None, waking: bool = False,
+              background: str | None = None, marks: tuple[int, ...] = ()) -> list[Result]:
     """Play `games` games, on seeds counting up from `first_seed`, and return the results in that order.
 
     The number of workers changes only the speed. A script that asks for more
@@ -188,7 +225,7 @@ def run_batch(bot: str, games: int = 100, turns: int = 2000, first_seed: int = 1
     """
     if bot not in BOTS:
         raise ValueError(f"no such bot: {bot!r}; there are {', '.join(BOTS)}")
-    jobs = [Job(seed, bot, turns, setup, checking, away, Path(folder), world, waking)
+    jobs = [Job(seed, bot, turns, setup, checking, away, Path(folder), world, waking, None, background, marks)
             for seed in range(first_seed, first_seed + games)]
     return play_all(jobs, workers)
 

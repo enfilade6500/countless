@@ -12,6 +12,7 @@ from math import isqrt
 
 STATS = ("strength", "agility", "endurance", "perception", "wits")
 USUAL = 5  # what a base stat starts at
+MOST = 20  # and as far as one can get
 
 # Each skill, the base stat it draws on and exercises, and what it is good for.
 SKILLS = {
@@ -32,7 +33,7 @@ SKILLS = {
 
 # Modest: what one did before. Changes to base stats, and levels in skills.
 BACKGROUNDS = {
-    "wanderer": ("has been on the road for years", {}, {"athletics": 1, "foraging": 1}),
+    "wanderer": ("spent years on the road", {}, {"athletics": 1, "foraging": 1}),
     "woodcutter": ("felled timber for a living", {"strength": 1, "wits": -1}, {"woodcutting": 3, "forestry": 2}),
     "quarrier": ("cut stone from a hillside", {"strength": 1, "agility": -1}, {"quarrying": 3, "mineralogy": 2}),
     "herbalist": ("gathered and sold remedies", {"perception": 1, "strength": -1},
@@ -46,7 +47,7 @@ BACKGROUNDS = {
 TELLS_MAKE = 2  # how hard, how heavy, whether it burns or can be eaten; the temper of a creature
 TELLS_EFFECT = 5  # whether it harms or mends; how hard a creature hits
 TELLS_ALL = 7  # what a creature fears nothing of, and what it eats
-STUDIED_OUT = 25  # with this much experience of a thing, watching it teaches nothing more
+STUDIED_OUT = 25  # with this much experience of a thing, it teaches nothing more about its field
 
 
 @dataclass(slots=True)
@@ -71,6 +72,8 @@ class Character:
         if self.level(skill) > before:
             better.append(("skill", skill, self.level(skill)))
         stat = SKILLS[skill][0]
+        if self.stats[stat] >= MOST:
+            return better
         self.effort[stat] += amount
         needed = next_point(self.stats[stat])
         if self.effort[stat] >= needed:

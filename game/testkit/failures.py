@@ -40,7 +40,7 @@ def first_problem(seed: int, log: list, thorough_from: int | None = None) -> tup
 
 def turn_after(game: Game, entry) -> int:
     """The turn that playing this log entry next begins."""
-    return game.turn + (entry is None or entry[0] != "debug")
+    return game.turn + (entry is None or entry[0] not in ("debug", "begin"))
 
 
 def describe_crash(error: Exception) -> str:

@@ -48,20 +48,26 @@ def _terrain(world: Nature, cx: int, cy: int) -> tuple[np.ndarray, np.ndarray]:
     x, y, key = cx * CHUNK, cy * CHUNK, world.key
     biome = _biomes(world, cx, cy)
     tiles = np.zeros((CHUNK, CHUNK), np.uint8)
-    for i in np.unique(biome):
+    here = [i for i in range(len(world.biomes)) if (biome == i).any()]
+    soils = _fields(key, [f"soil {i}" for i in here], x, y, 8) * 3 + _fields(key, [f"soil {i}" for i in here], x, y, 4)
+    # Plants of a kind stand together: thick in some places, missing in others. Trees in larger groves.
+    plants = sorted({code for i in here for code, _ in world.biomes[i].plants})
+    stands = {}
+    for size, codes in ((8, [code for code in plants if world.materials[code].walk]),
+                        (16, [code for code in plants if not world.materials[code].walk])):
+        stands |= zip(codes, _fields(key, [f"groves {code}" for code in codes], x, y, size), strict=True)
+    for i, soil in zip(here, soils, strict=True):
         b = world.biomes[i]
         made = np.full((CHUNK, CHUNK), b.ground, np.uint8)
         if b.mix:
-            made[_field(key, f"soil {i}", x, y, 8) * 3 + _field(key, f"soil {i}", x, y, 4) < b.mix * 4] = b.rough
+            made[soil < b.mix * 4] = b.rough
         for code, common in b.plants:
-            # Plants of a kind stand together: thick in some places, missing in others.
-            low = world.materials[code].walk
-            groves = _field(key, f"groves {code}", x, y, 8 if low else 16)
-            thick = np.minimum(common * (groves**3 >> 8) >> 13, 170 if low else 120)
+            low, groves = world.materials[code].walk, stands[code]
+            thick = np.minimum(common * (groves * groves * groves >> 8) >> 13, 170 if low else 120)
             made[_noise(key, f"plant {code}", cx, cy) < thick] = code
         made[_solid(key, b, cx, cy)] = b.solid
-        here = biome == i
-        tiles[here] = made[here]
+        inside = biome == i
+        tiles[inside] = made[inside]
 
     # What lies low is under water: how deep each cell is, below 0 for land.
     waters = []
@@ -125,11 +131,12 @@ def _biomes(world: Nature, cx: int, cy: int) -> np.ndarray:
     if len(world.biomes) == 1:
         return np.zeros((CHUNK, CHUNK), np.intp)
     x, y = cx * CHUNK, cy * CHUNK
-    return np.argmax([
-        _field(world.key, f"biome {i}", x, y, 32) * 4 + _field(world.key, f"bend {i}", x, y, 16) * 2
-        + _field(world.key, f"edge {i}", x, y, 8) + b.bias * 6
-        for i, b in enumerate(world.biomes)
-    ], axis=0)
+    wide, bends, edges = (
+        _fields(world.key, [f"{label} {i}" for i in range(len(world.biomes))], x, y, step)
+        for label, step in (("biome", 32), ("bend", 16), ("edge", 8))
+    )
+    bias = np.array([b.bias for b in world.biomes], np.int32)[:, None, None]
+    return np.argmax(wide * 4 + bends * 2 + edges + bias * 6, axis=0)
 
 
 def place_name(seed: int, number: int, x: int, y: int) -> str:
@@ -204,34 +211,38 @@ def _speckle(key: int, cx: int, cy: int) -> np.ndarray:
 
 def _field(key: int, label: str, x: int, y: int, step: int) -> np.ndarray:
     """Smooth hills from 0 to 255: random heights every `step` cells, blended in between."""
-    count, cx, cy = CHUNK // step, x // CHUNK, y // CHUNK
+    return _fields(key, [label], x, y, step)[0]
+
+
+def _fields(key: int, labels: list[str], x: int, y: int, step: int) -> np.ndarray:
+    """One for each label. Together they take much less time than one by one."""
+    count, cx, cy, labels = CHUNK // step, x // CHUNK, y // CHUNK, tuple(labels)
     # Each chunk owns the heights in it. The last row and column belong to the next ones.
-    heights = np.empty((count + 1, count + 1), np.int32)
-    heights[:count, :count] = _heights(key, label, step, cx, cy)
-    heights[:count, count] = _heights(key, label, step, cx + 1, cy)[:, 0]
-    heights[count, :count] = _heights(key, label, step, cx, cy + 1)[0]
-    heights[count, count] = _heights(key, label, step, cx + 1, cy + 1)[0, 0]
-    down, across, shift = _blend(step)
-    return down @ (heights @ across) >> shift
+    heights = np.empty((len(labels), count + 1, count + 1), np.int32)
+    heights[:, :count, :count] = _heights(key, labels, step, cx, cy)
+    heights[:, :count, count] = _heights(key, labels, step, cx + 1, cy)[:, :, 0]
+    heights[:, count, :count] = _heights(key, labels, step, cx, cy + 1)[:, 0]
+    heights[:, count, count] = _heights(key, labels, step, cx + 1, cy + 1)[:, 0, 0]
+    # First between the heights to left and right, then between those above and below.
+    ease = _ease(step)
+    rest = step - ease
+    lines = (heights[:, :, :-1, None] * rest + heights[:, :, 1:, None] * ease).reshape(-1, count + 1, CHUNK)
+    made = lines[:, :-1, None] * rest[:, None] + lines[:, 1:, None] * ease[:, None]
+    return (made >> 2 * (step.bit_length() - 1)).reshape(-1, CHUNK, CHUNK)
 
 
 @lru_cache(maxsize=4096)
-def _heights(key: int, label: str, step: int, cx: int, cy: int) -> np.ndarray:
+def _heights(key: int, labels: tuple[str, ...], step: int, cx: int, cy: int) -> np.ndarray:
     count = CHUNK // step
-    raw = shake_256(repr((key, label, step, cx, cy)).encode()).digest(count * count)
-    return np.frombuffer(raw, np.uint8).reshape(count, count)
+    raw = b"".join(shake_256(repr((key, label, step, cx, cy)).encode()).digest(count * count) for label in labels)
+    return np.frombuffer(raw, np.uint8).reshape(len(labels), count, count)
 
 
 @lru_cache
-def _blend(step: int) -> tuple[np.ndarray, np.ndarray, int]:
-    """How much of each height goes into each row and each column of a chunk, and the shift that evens it out."""
-    cell, part = np.divmod(np.arange(CHUNK), step)
-    # An eased blend looks rounder than a straight one: 3t^2 - 2t^3, in whole numbers.
-    ease = part * part * (3 * step - 2 * part) // (step * step)
-    down = np.zeros((CHUNK, CHUNK // step + 1), np.int32)
-    down[np.arange(CHUNK), cell] = step - ease
-    down[np.arange(CHUNK), cell + 1] = ease
-    return down, np.ascontiguousarray(down.T), 2 * (step.bit_length() - 1)
+def _ease(step: int) -> np.ndarray:
+    """How much of the next height goes into each cell: 3t^2 - 2t^3, which looks rounder than a straight blend."""
+    part = np.arange(step, dtype=np.int32)
+    return part * part * (3 * step - 2 * part) // (step * step)
 
 
 # ---- connection --------------------------------------------------------------

@@ -50,6 +50,11 @@ _HERBS = ("shrub", "thorns", "fern", "tall grass", "flower", "fungus")
 EDIBLE = ("shrub", "fern", "tall grass", "flower", "fungus", "cactus", "giant fungus")
 
 
+def grows(form: str) -> bool:
+    """Whether it is a plant."""
+    return form in _TREES or form in _HERBS
+
+
 def field_of(form: str) -> str | None:
     """The field of knowledge a material belongs to; None if there is nothing to know."""
     if form in ("rock", "masonry", "crystal"):

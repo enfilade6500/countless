@@ -79,7 +79,7 @@ def describe_cell(found: dict) -> str:
     if not m["walk"]:
         lines.append("It is in the way." if not m["see"] else "It is in the way, but one can see past it.")
     elif not m["see"]:
-        lines.append("One can walk into it, but not see through it.")
+        lines.append("One can walk into it, but thick stands hide what is behind.")
     if m["effect"]:
         lines.append(f"You know that it {m['effect']}.")
     if m["facts"]:
@@ -318,10 +318,12 @@ def character_sheet(seen: dict) -> str:
 
 
 def pack_list(seen: dict) -> str:
-    lines = [_load(seen["character"])]
+    lines, names = [_load(seen["character"])], [i["name"] for i in seen["pack"]]
     for i in seen["pack"]:
         about = [*i["facts"], *([i["effect"]] if i["effect"] else [])]
-        lines.append(f"  {i['count']} x {i['name']}, {_kg(i['weight'])}" + (f" ({', '.join(about)})" if about else "")
+        # Two worlds may each have a plant of that name. Then only the number tells them apart.
+        name = i["name"] + (f" [{i['item']}]" if names.count(i["name"]) > 1 else "")
+        lines.append(f"  {i['count']} x {name}, {_kg(i['weight'])}" + (f" ({', '.join(about)})" if about else "")
                      + ("; can be tried as food" if i["edible"] and i["effect"] is None else ""))
     return "\n".join(lines) if seen["pack"] else "Your pack is empty."
 

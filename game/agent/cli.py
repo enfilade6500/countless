@@ -54,7 +54,7 @@ def _parser() -> argparse.ArgumentParser:
 
     act = commands.add_parser("act", parents=[shared], help="play turns")
     act.add_argument("actions", nargs="+", metavar="ACTION",
-                     help='such as "move ne", "attack w", wait or "move e 5"')
+                     help='such as "move ne", "attack w", wait, "move e 5", "gather n 20", "study e 3" or "eat ITEM"')
     act.set_defaults(run=_act)
 
     for word, show, help_ in (
@@ -74,7 +74,7 @@ def _parser() -> argparse.ArgumentParser:
     debug = commands.add_parser(
         "debug", parents=[shared],
         help="world N | teleport X Y | spawn KIND X Y [HP ALERT] | remove X Y | "
-             'tiles X Y "##..#" | reveal | forget | hp N | die',
+             'tiles X Y "##..#" | reveal | forget | hp N | give ITEM N | stat NAME N | skill NAME N | die',
     )
     # REMAINDER, so that a negative coordinate is not taken for an option.
     debug.add_argument("words", nargs=argparse.REMAINDER, metavar="...")
@@ -158,6 +158,10 @@ def _surprise(action: tuple, view: dict, met: set[int]) -> str | None:
             return f"the {event['material']} hurt you"
         if event["type"] == "gather" and event["at"] not in _still_there(view, event):
             return f"you have gathered the {event['name']}"
+        if event["type"] == "gather" and event["left"]:
+            return "your pack is full"
+        if event["type"] == "eat" and event["damage"]:
+            return f"the {event['name']} made you ill"
     for creature in _near(view):
         if creature["id"] not in met:
             return f"a {creature['kind']} #{creature['id']} came near"

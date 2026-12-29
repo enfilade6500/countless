@@ -10,7 +10,8 @@ import pytest
 ROOT = Path(__file__).parent.parent
 CORE = sorted((ROOT / "game" / "core").glob("**/*.py"))
 ALLOWED_IMPORTS = {
-    "base64", "collections", "dataclasses", "functools", "hashlib", "json", "numpy", "os", "pathlib", "tcod",
+    "base64", "collections", "dataclasses", "functools", "hashlib", "json", "math", "numpy", "operator", "os",
+    "pathlib", "tcod",
 }
 
 
@@ -21,8 +22,11 @@ def test_core_imports_only_what_is_allowed(path):
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if isinstance(node, ast.Import):
             names = [alias.name for alias in node.names]
+            assert "math" not in names
         elif isinstance(node, ast.ImportFrom) and node.level == 0:
             names = [node.module]
+            if node.module == "math":  # the rest of it gives fractions, which may differ between machines
+                assert [alias.name for alias in node.names] == ["isqrt"]
         elif isinstance(node, ast.ImportFrom):
             assert node.level == 1, f"{path.name} imports from outside the core"
             continue

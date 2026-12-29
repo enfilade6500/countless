@@ -2,7 +2,9 @@
 
 from collections import Counter
 
-from .batch import GROUND, Result
+from game.core.character import SKILLS, STATS, USUAL
+
+from .batch import FOOD, GROUND, Result
 
 SHOWN_FAILURES = 5
 SHOWN_KINDS = 6
@@ -38,9 +40,49 @@ def summary(results: list[Result], limit: int | None = None, elapsed: float | No
             f"Explored: median {quartiles([r.chunks for r in done])[1]} chunks entered, "
             f"furthest {quartiles([r.distance for r in done])[1]} steps from the start"
         )
+        lines += _character(done)
     lines.append(_speed(results, elapsed))
     lines += _failures(failed, games)
     return "\n".join(lines)
+
+
+def _character(results: list[Result]) -> list[str]:
+    """What became of the player: medians of the levels reached, and what was gathered."""
+    lines = []
+    levels = {name: _median([r.skills.get(name, 0) for r in results]) for name in SKILLS}
+    best = sorted((name for name in levels if levels[name]), key=lambda name: -levels[name])
+    points = _median([sum(r.stats.values()) - USUAL * len(r.stats) for r in results])
+    if best or points:
+        skills = ", ".join(f"{name} {levels[name]}" for name in best) or "none"
+        lines.append(f"Skills: median {skills}; base stats {points:+} points in all")
+    gathered = sum((Counter(r.gathered) for r in results), Counter())
+    if gathered:
+        lines.append(f"Gathered: {counts(gathered)}, {gathered.total() / len(results):.1f} pieces per game")
+    return lines
+
+
+def growth(groups: dict[str, list[Result]]) -> str:
+    """How characters come along: a block for each background, a column for each turn noted, medians of its games."""
+    marks = sorted({mark for results in groups.values() for r in results for mark in r.growth})
+    blocks = []
+    for background, results in groups.items():
+        done = [r for r in results if not r.failure]
+        if not done:
+            continue
+        lines = [f"{background:<14}" + "".join(f"{mark:>7,}" for mark in marks)]
+        for part, names in (("stats", STATS), ("skills", SKILLS)):
+            for name in names:
+                values = [_median([r.growth[mark][part].get(name, 0) for r in done if mark in r.growth])
+                          for mark in marks]
+                if any(value != (USUAL if part == "stats" else 0) for value in values):
+                    lines.append(f"  {name:<12}" + "".join(f"{value:>7}" for value in values))
+        for label, part in (("stat points", "stats"), ("skill levels", "skills")):
+            sums = [_median([sum(r.growth[mark][part].values()) for r in done if mark in r.growth]) for mark in marks]
+            lines.append(f"  {label:<12}" + "".join(f"{value:>7}" for value in sums))
+        blocks.append("\n".join(lines))
+    failed = [r for results in groups.values() for r in results if r.failure]
+    return "\n\n".join(["Medians. Stats that stay at 5 and skills that stay at 0 are left out.", *blocks,
+                         "\n".join(_failures(failed, sum(map(len, groups.values()))))])
 
 
 def world_summary(result: Result) -> str:
@@ -78,6 +120,10 @@ def quartiles(values: list[int]) -> tuple[int, int, int]:
     return tuple(ordered[(len(ordered) - 1) * quarter // 4] for quarter in (1, 2, 3))
 
 
+def _median(values: list[int]) -> int:
+    return quartiles(values)[1]
+
+
 def _speed(results: list[Result], elapsed: float | None) -> str:
     turns, seconds = sum(r.turns for r in results), sum(r.seconds for r in results)
     line = f"Speed: {turns / max(seconds, 1e-9):,.0f} turns/s per process"
@@ -113,7 +159,8 @@ def by_noun(tallies) -> Counter:
     total = Counter()
     for tally in tallies:
         for name, n in tally.items():
-            total["the ground" if name.endswith(GROUND) else name.split()[-1]] += n
+            what = "the ground" if name.endswith(GROUND) else "food" if name.endswith(FOOD) else name.split()[-1]
+            total[what] += n
     return total
 
 

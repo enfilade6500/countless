@@ -4,6 +4,7 @@ These pin down behaviour that the regression replays would also notice, so that
 accepting new recordings can never hide a mistake here.
 """
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -19,9 +20,11 @@ from game.core.worlds import HOME, nature
 from game.testkit.bots import WalkerBot
 
 
-def arena(*goblins, at=(16, 16)) -> Game:
+def arena(*goblins, at=(16, 16), sight=None) -> Game:
     """Chunk (0, 0) as one open floor, holding only these goblins. Never replayed."""
     game = Game(1)
+    if sight:
+        game.nature = replace(game.nature, sight=sight)
     for chunk in game.chunks.values():
         chunk.creatures.clear()
     game.chunks[0, 0].tiles_grid[:] = FLOOR
@@ -228,7 +231,7 @@ def test_a_chaser_goes_round_one_that_is_in_the_way():
 
 def test_nothing_can_enter_a_frozen_chunk():
     game = arena()
-    game.debug("teleport", 16 + 32 * 2, 16)
+    game.debug("teleport", 16 + 32 * 3, 16)
     assert game.chunks[0, 0].frozen_at is not None and game.tile(31, 16) != WALL
     assert not game.is_free(31, 16)
     with pytest.raises(IllegalAction):
@@ -258,7 +261,7 @@ def test_a_teleport_into_a_far_wall_changes_nothing():
     game = Game(1)
     x, y = next((320 + i % 32, i // 32) for i, t in enumerate(generate(1, 10, 0)[0]) if t == WALL)
     before, chunks = game.fingerprint(), len(game.chunks)
-    with pytest.raises(IllegalAction, match="wall"):
+    with pytest.raises(IllegalAction, match="cave rock"):
         game.debug("teleport", x, y)
     assert game.fingerprint() == before and len(game.chunks) == chunks
 
@@ -292,23 +295,31 @@ def test_only_a_square_around_the_start_is_kept_empty():
 
 
 def test_sight_is_symmetric():
-    game = Game(1)
-    for chunk in game.chunks.values():
-        chunk.creatures.clear()
-    cells = [(x, y) for y in range(16 - SIGHT, 17 + SIGHT) for x in range(16 - SIGHT, 17 + SIGHT)
-             if game.tile(x, y) != WALL]
-    seen = {cell for cell in cells if game.sees(*cell)}
-    assert 1 < len(seen) < len(cells)
-    for cell in cells:
-        game.debug("teleport", *cell)
-        assert game.sees(16, 16) == (cell in seen), cell
+    # At home, and in woods and high grass, where a plant hides things only among others.
+    for world in (0, 8, 32):
+        game = Game(7)
+        if world:
+            game.debug("world", world)
+        reach = game.sight + 1
+        assert reach <= SIGHT + 1
+        for chunk in game.chunks.values():
+            chunk.creatures.clear()
+        cells = [(x, y) for y in range(16 - reach, 17 + reach, 3) for x in range(16 - reach, 17 + reach, 4)
+                 if game.nature.walk[game.tile(x, y)] and game._clear(x, y, 1)[0, 0]]
+        seen = {cell for cell in cells if game.sees(*cell)}
+        assert 20 < len(seen) < len(cells) - 20
+        for cell in cells:
+            for chunk in game.chunks.values():
+                chunk.creatures.clear()
+            game.debug("teleport", *cell)
+            assert game.sees(16, 16) == (cell in seen), (world, cell)
 
 
 # ---- observe ---------------------------------------------------------------
 
 
 def test_a_creature_on_remembered_floor_is_hidden():
-    game = arena(at=(24, 24))
+    game = arena(at=(24, 24), sight=12)
     game.debug("teleport", 4, 4)
     game.debug("spawn", "goblin", 26, 26)
     assert game.window("seen", 26, 26, 1, 1)[0, 0]
@@ -321,7 +332,7 @@ def test_creatures_are_listed_nearest_first():
 
 
 def test_a_creature_walking_into_sight_is_reported_without_its_origin():
-    game = arena((26, 16))
+    game = arena((26, 16), sight=8)
     goblins(game)[0].alert = 5
     moves = []
     for _ in range(4):
@@ -356,10 +367,10 @@ def test_events_in_words():
 
 def test_a_plan_stops_when_a_hunter_comes_into_view():
     # It has noticed the player already, so no "notice" event announces it.
-    game = arena((26, 16))
+    game = arena((26, 16), sight=8)
     goblins(game)[0].alert = 6
     _, stop = play_plan(game, [("wait",)] * 10)
-    assert "came into view" in stop
+    assert "came near" in stop
 
 
 def test_every_long_direction_name():
