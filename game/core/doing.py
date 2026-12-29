@@ -4,6 +4,8 @@
 it. Both are called by `Game.step` alone.
 """
 
+from functools import lru_cache
+
 from .character import STUDIED_OUT, TELLS_EFFECT, familiarity
 from .generate import bare_ground
 from .kinds import EDIBLE, Material, craft_of, field_of, key, toughness
@@ -29,8 +31,13 @@ def item_of(number: int, code: int) -> str:
 
 def material_of(game, item: str) -> tuple[Material, int]:
     """What an item is made of, and the world it comes from."""
+    return _material_of(game.seed, item)
+
+
+@lru_cache(maxsize=1024)
+def _material_of(seed: int, item: str) -> tuple[Material, int]:
     number, code = item.split(":")
-    return nature(game.seed, int(number)).materials[int(code)], int(number)
+    return nature(seed, int(number)).materials[int(code)], int(number)
 
 
 def is_item(game, item) -> bool:
@@ -91,7 +98,9 @@ def check(game, action: tuple) -> None:
             if material.form not in EDIBLE:
                 raise CannotDo(f"{material.name} cannot be eaten")
         case ("study", int(x), int(y)):
-            _check_study(game, x, y)
+            refusal = _cannot_study(game, x, y)
+            if refusal:
+                raise CannotDo(refusal)
         case _:
             raise CannotDo(f"not an action: {action!r}")
 
@@ -111,16 +120,18 @@ def _subject(game, x: int, y: int) -> tuple[str, str, str]:
     return material.name, game.nature.keys[code], field_of(material.form)
 
 
-def _check_study(game, x: int, y: int) -> None:
+def _cannot_study(game, x: int, y: int) -> str | None:
+    """Why not, if so."""
     if not game.sees(x, y):
-        raise CannotDo("you cannot see that place")
+        return "you cannot see that place"
     if max(abs(x - game.player.x), abs(y - game.player.y)) > reach_of_study(game):
-        raise CannotDo(f"that is too far away to study; go within {reach_of_study(game)} steps")
+        return f"that is too far away to study; go within {reach_of_study(game)} steps"
     name, thing, field = _subject(game, x, y)
     if field is None:
-        raise CannotDo(f"there is nothing to learn from {name}")
+        return f"there is nothing to learn from {name}"
     if game.character.met.get(thing, 0) >= STUDIED_OUT:
-        raise CannotDo(f"watching {name} teaches you nothing more")
+        return f"watching {name} teaches you nothing more"
+    return None
 
 
 def possible(game) -> list[tuple]:
@@ -130,27 +141,19 @@ def possible(game) -> list[tuple]:
         x, y = _target(game, name)
         if craft_of(game.nature.materials[game.tile(x, y)].form) and not game.creature_at(x, y):
             found.append(("gather", name))
-        if _can(game, ("study", x, y)):
+        if not _cannot_study(game, x, y):
             found.append(("study", x, y))
     reach, px, py = reach_of_study(game), game.player.x, game.player.y
     for c in game.creatures_within(reach):
-        if max(abs(c.x - px), abs(c.y - py)) > 1 and _can(game, ("study", c.x, c.y)):
+        if max(abs(c.x - px), abs(c.y - py)) > 1 and not _cannot_study(game, c.x, c.y):
             found.append(("study", c.x, c.y))
-    if _can(game, ("take",)):
+    if any(_fits(game, item) for item in pile_here(game)):
         found.append(("take",))
     for item, count in sorted(character.pack.items()):
         found.append(("drop", item, count))
         if material_of(game, item)[0].form in EDIBLE:
             found.append(("eat", item))
     return found
-
-
-def _can(game, action: tuple) -> bool:
-    try:
-        check(game, action)
-    except CannotDo:
-        return False
-    return True
 
 
 # ---- doing it ----------------------------------------------------------------
@@ -181,10 +184,11 @@ def perform(game, action: tuple) -> None:
 
 
 def meet(game, thing: str, field: str, experience: int, practice: int = 0) -> None:
-    """Gain experience with one thing, and perhaps in the field it belongs to."""
+    """Gain experience with one thing, and in its field for as long as the thing has something new to teach."""
     met = game.character.met
-    met[thing] = met.get(thing, 0) + experience
-    if practice:
+    before = met.get(thing, 0)
+    met[thing] = before + experience
+    if practice and before < STUDIED_OUT:
         game.practise(field, practice)
 
 

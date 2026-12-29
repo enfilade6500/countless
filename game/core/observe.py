@@ -4,6 +4,8 @@ Bots, LLMs and anything else that plays should decide from this. The full state
 on `Game` is for tests and tools.
 """
 
+from functools import lru_cache
+
 import numpy as np
 
 from . import doing
@@ -11,7 +13,7 @@ from .character import SKILLS, TELLS_ALL, TELLS_EFFECT, TELLS_MAKE, familiarity
 from .fauna import TEMPERS
 from .game import Game
 from .generate import place_name
-from .kinds import EDIBLE, craft_of, field_of, key
+from .kinds import EDIBLE, craft_of, field_of, key, toughness
 from .rules import CHUNK
 from .state import PLAYER_ID
 
@@ -38,9 +40,7 @@ def observe(game: Game, width: int | None = None, height: int | None = None,
     x, y = at or (p.x, p.y)
     left, top = x - width // 2, y - height // 2
     rows, tiles, codes = _map(game, left, top, width, height)
-    creatures = [
-        describe_creature(game, c) for c in game._active_creatures() if game.sees(c.x, c.y)
-    ]
+    creatures = [describe_creature(game, c) for c in game.creatures_within(game.sight)]
     creatures.sort(key=lambda c: (max(abs(c["x"] - p.x), abs(c["y"] - p.y)), c["id"]))
     return {
         "turn": game.turn,
@@ -102,9 +102,16 @@ def describe_character(game: Game) -> dict:
         "skills": {name: c.level(name) for name in SKILLS if c.practice.get(name)},
         "load": doing.load(game), "capacity": c.capacity(),
         "study_reach": doing.reach_of_study(game),
-        "work": c.work and {"x": c.work[1], "y": c.work[2], "done": c.work[3]}
-        if c.work and c.work[0] == game.world.number else None,
+        "work": _work(game),
     }
+
+
+def _work(game: Game) -> dict | None:
+    """The job begun and not finished, if it is in this world."""
+    if not game.character.work or game.character.work[0] != game.world.number:
+        return None
+    _, x, y, done = game.character.work
+    return {"x": x, "y": y, "done": done, "needed": toughness(game.nature.materials[game.tile(x, y)])}
 
 
 def describe_item(game: Game, item: str, count: int) -> dict:
@@ -123,8 +130,9 @@ def _piles(game: Game) -> list[dict]:
             x, y = chunk.cx * CHUNK + i % CHUNK, chunk.cy * CHUNK + i // CHUNK
             if game.sees(x, y):
                 found.append({"x": x, "y": y, "items": [
-                    {"item": item, "name": doing.material_of(game, item)[0].name, "count": count}
-                    for item, count in sorted(pile.items())
+                    {"item": item, "name": m.name, "count": count, "form": m.form, "colour": m.colour,
+                     "accent": m.accent}
+                    for item, count in sorted(pile.items()) for m in [doing.material_of(game, item)[0]]
                 ]})
     return sorted(found, key=lambda pile: (pile["y"], pile["x"]))
 
@@ -137,10 +145,18 @@ def describe_material(game: Game, code: int) -> dict:
 def _material(game: Game, m, thing: str) -> dict:
     field = field_of(m.form)
     knows = game.character.understanding(thing, field) if field else 0
+    found = _told(m, knows, doing.knows_effect(game, m, thing))
+    return {**found, "facts": [*found["facts"]]}
+
+
+@lru_cache(maxsize=4096)
+def _told(m, knows: int, effect: bool) -> dict:
+    """The description at that understanding. The same few are asked for again and again."""
+    field = field_of(m.form)
     return {
         "name": m.name, "glyph": m.glyph, "colour": m.colour, "accent": m.accent, "form": m.form,
         "walk": m.walk, "see": m.see, "look": m.look,
-        "effect": _effect(m) if doing.knows_effect(game, m, thing) else None,
+        "effect": _effect(m) if effect else None,
         "facts": _facts(m) if knows >= TELLS_MAKE else [],
         "known": familiarity(knows) if field else "",
         "field": field, "craft": craft_of(m.form),

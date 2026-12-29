@@ -1,13 +1,15 @@
 """The game: its whole state, and the only two ways to change it, step and debug."""
 
+from functools import lru_cache
 from hashlib import blake2b
+from operator import attrgetter
 
 import numpy as np
 import tcod.constants
 import tcod.map
 
 from . import doing
-from .character import BACKGROUNDS, SKILLS, STATS, USUAL, Character
+from .character import BACKGROUNDS, MOST, SKILLS, STATS, USUAL, Character
 from .character import begin as begin_as
 from .generate import generate
 from .kinds import key as name_of
@@ -22,13 +24,17 @@ from .rules import (
     QUIET_WAKING,
     SIGHT,
     START,
+    THICKET,
     WATCH_RANGE,
 )
 from .state import DIRECTIONS, FLOOR, PLAYER_ID, PORTAL, WALL, Chunk, Creature, Player, World, cell_index
-from .worlds import HOME, Nature, Species, destination, nature
+from .worlds import HOME, SOLID, THIN, Nature, Species, destination, nature
 
 _SHIFT = CHUNK.bit_length() - 1
+_INSIDE = CHUNK - 1  # masks a coordinate to its place in the chunk
+_BY_ID = attrgetter("id")
 _STEPS = tuple(DIRECTIONS.values())
+_WANDERING = 2 * len(_STEPS)  # half the time a creature with nothing to do stays put
 _BESIDE = tuple(dy * CHUNK + dx for dx, dy in _STEPS)  # the same, as places inside a chunk
 _CHASE_SIDE = 2 * CHASE_RANGE + 3  # one extra cell all round, always blocked
 _SUM_MASK = (1 << 256) - 1
@@ -70,7 +76,7 @@ class Game:
         """Say who the player was before. Only possible before anything else has happened."""
         if self.log:
             raise IllegalAction("that can only be chosen before the first turn")
-        if background not in BACKGROUNDS:
+        if not isinstance(background, str) or background not in BACKGROUNDS:
             raise IllegalAction(f"no such background: {background!r}; there are {', '.join(BACKGROUNDS)}")
         self.character = begin_as(background)
         self.player.hp = self.player.max_hp = self.character.max_hp()
@@ -151,6 +157,8 @@ class Game:
             self.tell(what, name=name, value=value)
             if name == "endurance":
                 self.player.max_hp = self.character.max_hp()
+            elif name == "perception":
+                self._look()  # one sees further from now on
 
     def change_tile(self, x: int, y: int, code: int) -> None:
         chunk = (x >> _SHIFT, y >> _SHIFT)
@@ -161,24 +169,36 @@ class Game:
 
     def _world_acts(self) -> None:
         """Everything but the player's own action."""
-        slow = self.nature.slow
+        slow, turn, player, kinds = self.nature.slow, self.turn, self.player, self.nature.species
+        below = self.rng.below
+        # `speed` is actions in two turns, so an odd one gives one more every other turn.
+        actions = [range((turn - 1) * speed // 2, turn * speed // 2) for speed in range(5)]
         for creature in self._active_creatures():
             if creature.hp == 0:
                 continue  # another creature killed it before its turn came
-            species = self.nature.species[creature.kind]
-            if self.turn % species.regen == 0 and creature.hp < species.hp:
+            species = kinds[creature.kind]
+            if turn % species.regen == 0 and creature.hp < species.hp:
                 creature.hp += 1
                 self._dirty.add((creature.x >> _SHIFT, creature.y >> _SHIFT))
-            self._look_out(creature, species)
-            # `speed` is actions in two turns, so an odd one gives one more every other turn.
-            done, due = (self.turn - 1) * species.speed // 2, self.turn * species.speed // 2
-            for number in range(done, due):
+            # Most are far off and unaware. Those cannot notice anything, so they are not asked.
+            notices = species.notices
+            if creature.alert or (
+                -notices <= creature.x - player.x <= notices and -notices <= creature.y - player.y <= notices
+            ):
+                self._look_out(creature, species)
+            idle = not creature.alert and not species.prey
+            if idle and species.temper == "ambusher":
+                continue
+            for number in actions[species.speed]:
                 # Wading costs those that walk every other action, however fast they are.
                 if slow and (number + creature.id) & 1 and species.movement == "walks":
                     if slow[self.tile(creature.x, creature.y)]:
                         continue
-                self._creature_acts(creature, species)
-        player = self.player
+                if not idle:
+                    self._creature_acts(creature, species)
+                elif (choice := below(_WANDERING)) < len(_STEPS):
+                    dx, dy = _STEPS[choice]
+                    self._move_creature(creature, species, creature.x + dx, creature.y + dy)
         if player.alive:
             self._feel_the_ground()
         regen = self.nature.regen
@@ -327,9 +347,9 @@ class Game:
                 self.character.pack[item] = self.character.pack.get(item, 0) + count
             case ("stat", str(name), int(value)):
                 self._need_living_player()
-                if name not in STATS or not 1 <= value <= 20:
-                    raise IllegalAction(f"base stats go from 1 to 20: {', '.join(STATS)}")
-                self.character.stats[name] = value
+                if name not in STATS or not 1 <= value <= MOST:
+                    raise IllegalAction(f"base stats go from 1 to {MOST}: {', '.join(STATS)}")
+                self.character.stats[name], self.character.effort[name] = value, 0
                 self.player.max_hp = self.character.max_hp()
                 self.player.hp = min(self.player.hp, self.player.max_hp)
                 self._look()
@@ -375,6 +395,8 @@ class Game:
             key = (at >> _SHIFT, y >> _SHIFT)
             self.chunks[key].tiles[cell_index(at, y)] = WALL if tile == "#" else FLOOR
             self._dirty.add(key)
+            if self.character.work and self.character.work[:3] == (self.world.number, at, y):
+                self.character.work = None  # what was being worked on is gone
         # Walls decide both the ways to the player and what the player sees.
         self._distances = {}
         self._look()
@@ -518,27 +540,35 @@ class Game:
     def window(self, layer: str, x: int, y: int, width: int, height: int) -> np.ndarray:
         """A copy of "tiles" or "seen" with (x, y) at its top left. Ungenerated cells are 0."""
         out = np.zeros((height, width), np.uint8)
-        for cx, cy, inside, outside in _overlaps(x, y, width, height):
-            chunk = self.chunks.get((cx, cy))
-            if chunk is not None:
-                grid = chunk.tiles_grid if layer == "tiles" else chunk.seen_grid
-                out[outside] = grid[inside]
+        left, top, get, tiles = x >> _SHIFT, y >> _SHIFT, self.chunks.get, layer == "tiles"
+        columns = _spans(x & _INSIDE, width)
+        for cy, rows_in, rows_out in _spans(y & _INSIDE, height):
+            for cx, inside, outside in columns:
+                chunk = get((left + cx, top + cy))
+                if chunk is not None:
+                    out[rows_out, outside] = (chunk.tiles_grid if tiles else chunk.seen_grid)[rows_in, inside]
         return out
 
     # ---- creatures -----------------------------------------------------
 
     def _active_creatures(self) -> list[Creature]:
         found = [c for chunk in self._active.values() for c in chunk.creatures.values()]
-        found.sort(key=lambda c: c.id)
+        found.sort(key=_BY_ID)
         return found
 
     def creatures_within(self, reach: int) -> list[Creature]:
         """Creatures in sight that near, by id."""
         px, py = self.player.x, self.player.y
-        return [
-            c for c in self._active_creatures()
+        found = [
+            c
+            for cy in range((py - reach) >> _SHIFT, ((py + reach) >> _SHIFT) + 1)
+            for cx in range((px - reach) >> _SHIFT, ((px + reach) >> _SHIFT) + 1)
+            if (cx, cy) in self._active
+            for c in self._active[cx, cy].creatures.values()
             if abs(c.x - px) <= reach and abs(c.y - py) <= reach and self.sees(c.x, c.y)
         ]
+        found.sort(key=_BY_ID)
+        return found
 
     def _look_out(self, creature: Creature, species: Species) -> None:
         """Notice or forget the player. Once a turn whatever its speed, because memory is counted in turns."""
@@ -561,7 +591,7 @@ class Game:
             return
         if species.temper == "ambusher":
             return
-        choice = self.rng.below(2 * len(_STEPS))  # half the time it stays put
+        choice = self.rng.below(_WANDERING)
         if choice < len(_STEPS):
             dx, dy = _STEPS[choice]
             self._move_creature(creature, species, creature.x + dx, creature.y + dy)
@@ -697,22 +727,25 @@ class Game:
         return distance
 
     def _move_creature(self, creature: Creature, species: Species, x: int, y: int) -> None:
-        if species.movement == "stays" or not self.is_free(x, y, species):
-            return
-        self.last_events.append(
-            _event(
-                "move", id=creature.id, kind=creature.kind,
-                start=(creature.x, creature.y), end=(x, y),
-                seen=self.sees(creature.x, creature.y) or self.sees(x, y),
-            )
-        )
-        old = (creature.x >> _SHIFT, creature.y >> _SHIFT)
+        # This runs more often than anything else, so it does by hand what `is_free` and `_event` do.
         new = (x >> _SHIFT, y >> _SHIFT)
-        del self.chunks[old].creatures[cell_index(creature.x, creature.y)]
+        chunk, i = self._active.get(new), (y & _INSIDE) * CHUNK + (x & _INSIDE)
+        if chunk is None or not species.enters[chunk.tiles[i]] or i in chunk.creatures:
+            return
+        player, from_x, from_y = self.player, creature.x, creature.y
+        if x == player.x and y == player.y and player.hp > 0 or species.movement == "stays":
+            return
+        self.last_events.append({
+            "type": "move", "id": creature.id, "kind": creature.kind, "start": (from_x, from_y), "end": (x, y),
+            "seen": self.sees(from_x, from_y) or self.sees(x, y),
+        })
+        old = (from_x >> _SHIFT, from_y >> _SHIFT)
+        del self._active[old].creatures[(from_y & _INSIDE) * CHUNK + (from_x & _INSIDE)]
         creature.x, creature.y = x, y
-        self.chunks[new].creatures[cell_index(x, y)] = creature
+        chunk.creatures[i] = creature
         self._dirty.add(old)
-        self._dirty.add(new)
+        if new != old:
+            self._dirty.add(new)
 
     def _add_creature(self, kind: str, x: int, y: int) -> None:
         key = (x >> _SHIFT, y >> _SHIFT)
@@ -837,7 +870,7 @@ class Game:
                 creature.alert = 0
             steps = 0 if species.temper == "ambusher" or species.movement == "stays" else min(missed, CATCH_UP_STEPS)
             for _ in range(steps):
-                choice = rng.below(2 * len(_STEPS))
+                choice = rng.below(_WANDERING)
                 if choice >= len(_STEPS):
                     continue
                 x, y = creature.x + _STEPS[choice][0], creature.y + _STEPS[choice][1]
@@ -864,17 +897,42 @@ class Game:
         self._reach = reach = self.sight - 1
         left, top, side = self.player.x - reach, self.player.y - reach, 2 * reach + 1
         visible = tcod.map.compute_fov(
-            self.nature.see[self.window("tiles", left, top, side, side)],
+            self._clear(left, top, side),
             (reach, reach),
             radius=reach + 1,
             algorithm=tcod.constants.FOV_SYMMETRIC_SHADOWCAST,
         ).astype(np.uint8)
         self._visible = visible.tobytes()
-        for cx, cy, inside, outside in _overlaps(left, top, side, side):
-            seen, now = self.chunks[cx, cy].seen_grid[inside], visible[outside]
-            if (now > seen).any():
-                seen |= now
-                self._dirty.add((cx, cy))
+        fresh = visible > self.window("seen", left, top, side, side)
+        if not fresh.any():
+            return
+        # Which chunks that is in: whether there is any in each stretch of columns, and of those in each of rows.
+        columns, rows = _spans(left & _INSIDE, side), _spans(top & _INSIDE, side)
+        changed = np.logical_or.reduceat(fresh, [outside.start for _, _, outside in columns], axis=1)
+        changed = np.logical_or.reduceat(changed, [outside.start for _, _, outside in rows], axis=0).tolist()
+        for (cy, rows_in, rows_out), line in zip(rows, changed, strict=True):
+            for (cx, inside, outside), new in zip(columns, line, strict=True):
+                if new:
+                    key = (left >> _SHIFT) + cx, (top >> _SHIFT) + cy
+                    self.chunks[key].seen_grid[rows_in, inside] |= visible[rows_out, outside]
+                    self._dirty.add(key)
+
+    def _clear(self, left: int, top: int, side: int) -> np.ndarray:
+        """Where light passes in that square. A lone tree hides nothing, but a wood does.
+
+        This does not depend on where the player is. So of two cells that light
+        passes, each can be seen from the other or neither can. Cells that hide
+        things are seen from somewhat further than one sees when standing in them.
+        """
+        around = self.window("tiles", left - 1, top - 1, side + 2, side + 2)  # one cell more on each side
+        cover = np.frombuffer(around.tobytes().translate(self.nature.cover), np.uint8).reshape(side + 2, side + 2)
+        within = cover[1:-1, 1:-1]
+        if THIN not in self.nature.cover:
+            return within == 0
+        opaque = (cover != 0).view(np.uint8)
+        rows = opaque[:-2] + opaque[1:-1] + opaque[2:]
+        near = rows[:, :-2] + rows[:, 1:-1] + rows[:, 2:]  # of the nine cells there and around, so itself too
+        return (within != SOLID) & ((within == 0) | (near <= THICKET))
 
     # ---- fingerprint ---------------------------------------------------
 
@@ -936,14 +994,14 @@ def _world_hash(world: World) -> int:
     return int.from_bytes(blake2b(repr(record).encode(), digest_size=32).digest(), "big")
 
 
-def _overlaps(x: int, y: int, width: int, height: int):
-    """For each chunk a rectangle touches: its position, the slice in it, the slice in the rectangle."""
-    for cy in range(y >> _SHIFT, ((y + height - 1) >> _SHIFT) + 1):
-        y0, y1 = max(y, cy * CHUNK), min(y + height, (cy + 1) * CHUNK)
-        for cx in range(x >> _SHIFT, ((x + width - 1) >> _SHIFT) + 1):
-            x0, x1 = max(x, cx * CHUNK), min(x + width, (cx + 1) * CHUNK)
-            yield (
-                cx, cy,
-                (slice(y0 - cy * CHUNK, y1 - cy * CHUNK), slice(x0 - cx * CHUNK, x1 - cx * CHUNK)),
-                (slice(y0 - y, y1 - y), slice(x0 - x, x1 - x)),
-            )
+@lru_cache(maxsize=1024)
+def _spans(start: int, length: int) -> list[tuple[int, slice, slice]]:
+    """A stretch of cells cut up by chunk: how many chunks on, the part of that chunk, the part of the stretch.
+
+    `start` is the place of its first cell in the first chunk.
+    """
+    found = []
+    for chunk in range(((start + length - 1) >> _SHIFT) + 1):
+        a, b = max(start, chunk * CHUNK), min(start + length, (chunk + 1) * CHUNK)
+        found.append((chunk, slice(a - chunk * CHUNK, b - chunk * CHUNK), slice(a - start, b - start)))
+    return found

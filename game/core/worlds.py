@@ -20,13 +20,14 @@ import numpy as np
 
 from .fauna import populate
 from .flora import grow
-from .kinds import FORMS, Material, Species, key, pick, some, vary
+from .kinds import FORMS, Material, Species, grows, key, pick, some, vary
 from .lands import CLIMATES, CRYSTALS, FUEL, GROUNDS, LANDS, MOODS, ROCKS, ROUGH, STONE, STRANGE_ROCKS, VOLCANIC, Land
 from .rng import Rng, derive
 from .rules import HOME_SIGHT, KINDS, MAX_SPAWNS_PER_CHUNK, PLAYER_REGEN, SIGHT
 from .state import FLOOR, PORTAL, WALL
 
 HOME = 0
+THIN, SOLID = 1, 2  # what hides things: a plant does so only where there are more around it
 MOST_MATERIALS = 26  # the player's view names them by letter
 
 
@@ -71,7 +72,7 @@ class Nature:
     glyphs: bytes = field(default=b"", repr=False)
     slow: bytes = field(default=b"", repr=False)  # empty if nothing slows
     keys: tuple[str, ...] = ()  # for each material, the name its knowledge is kept under
-    see: np.ndarray = field(default=None, repr=False)
+    cover: bytes = field(default=b"", repr=False)  # 0 where light passes, THIN for plants, SOLID for the rest
     safe: np.ndarray = field(default=None, repr=False)  # walkable and harmless
 
 
@@ -98,7 +99,7 @@ def _finish(world: Nature) -> Nature:
         world, species=species, walk=walk, keys=tuple(key(m, world.number) for m in materials),
         glyphs="".join(m.glyph for m in materials).encode("ascii").ljust(32),
         slow=bytes(m.slow for m in materials).ljust(256, b"\0") if any(m.slow for m in materials) else b"",
-        see=np.frombuffer(bytes(m.see for m in materials).ljust(256, b"\0"), np.uint8),
+        cover=bytes(0 if m.see else THIN if grows(m.form) else SOLID for m in materials).ljust(256, b"\0"),
         safe=np.frombuffer(bytes(m.walk and not m.harm for m in materials).ljust(256, b"\0"), np.uint8),
     )
 
@@ -116,9 +117,9 @@ def _enters(species: Species, material: Material) -> bool:
 # ---- home --------------------------------------------------------------------
 
 _BASE = (
-    Material("wall", "#", (154, 136, 112), walk=False, see=False, form="rock", look="rough brown cave rock",
+    Material("cave rock", "#", (154, 136, 112), walk=False, see=False, form="rock", look="rough brown cave rock",
              common=True, hard=3, heavy=25, keen=1),
-    Material("floor", ".", (74, 68, 62), look="a trodden cave floor", common=True, heavy=15),
+    Material("cave floor", ".", (74, 68, 62), look="a trodden cave floor", common=True, heavy=15),
     Material("portal", ">",
              (150, 110, 230), form="portal", look="a ring of standing stones with a pale light between them"),
 )
