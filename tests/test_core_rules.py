@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).parent.parent
 CORE = sorted((ROOT / "game" / "core").glob("**/*.py"))
 ALLOWED_IMPORTS = {
-    "base64", "collections", "dataclasses", "hashlib", "json", "numpy", "os", "pathlib", "tcod",
+    "base64", "collections", "dataclasses", "functools", "hashlib", "json", "numpy", "os", "pathlib", "tcod",
 }
 
 

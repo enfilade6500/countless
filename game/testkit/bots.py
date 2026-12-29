@@ -38,8 +38,8 @@ class WalkerBot:
 
     def __call__(self, view: dict) -> tuple | None:
         actions = view["legal_actions"]
-        if not actions:
-            return None
+        if not view["alive"]:
+            return actions[0] if actions else None  # wake up again
         for action in actions:
             if action[0] == "attack":
                 return action

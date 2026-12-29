@@ -7,9 +7,9 @@ from pathlib import Path
 
 from .game import Game
 from .rng import Rng
-from .state import Chunk, Creature, Player, cell_index
+from .state import Chunk, Creature, Player, World, cell_index
 
-FORMAT = 1  # raise this when the layout below, or the fingerprint, changes
+FORMAT = 2  # raise this when the layout below, or the fingerprint, changes
 
 
 class BadSave(ValueError):
@@ -27,6 +27,18 @@ def to_dict(game: Game) -> dict:
         "next_id": game.next_id,
         "player": [p.x, p.y, p.hp, p.max_hp],
         "last_events": [dict(event) for event in game.last_events],
+        "world": game.world.number,
+        "worlds": [_world_to_dict(world) for _, world in sorted(game.worlds.items())],
+        "log": list(game.log),
+    }
+
+
+def _world_to_dict(world: World) -> dict:
+    return {
+        "number": world.number,
+        "came_from": world.came_from,
+        "left_at": world.left_at,
+        "learned": world.learned,
         "chunks": [
             {
                 "at": list(key),
@@ -35,9 +47,8 @@ def to_dict(game: Game) -> dict:
                 "frozen_at": chunk.frozen_at,
                 "creatures": [c.as_list() for c in chunk.creatures_by_id()],
             }
-            for key, chunk in sorted(game.chunks.items())
+            for key, chunk in sorted(world.chunks.items())
         ],
-        "log": list(game.log),
     }
 
 
@@ -68,19 +79,28 @@ def _build(data: dict) -> Game:
         for event in data["last_events"]
     ]
     game.log = [None if a is None else tuple(a) for a in data["log"]]
-    game.chunks = {}
-    for item in data["chunks"]:
-        key = tuple(item["at"])
-        chunk = Chunk(*key, b64decode(item["tiles"]), b64decode(item["seen"]))
-        chunk.frozen_at = item["frozen_at"]
-        for values in item["creatures"]:
-            creature = Creature(*values)
-            chunk.creatures[cell_index(creature.x, creature.y)] = creature
-        game.chunks[key] = chunk
+    game.worlds = {item["number"]: _build_world(item) for item in data["worlds"]}
+    game._stand_in(game.worlds[data["world"]])
     game._reset_caches()
     game._update_active(game.turn + 1)
     game._look()
     return game
+
+
+def _build_world(data: dict) -> World:
+    world = World(data["number"])
+    world.came_from = data["came_from"] and tuple(data["came_from"])
+    world.left_at = data["left_at"] and tuple(data["left_at"])
+    world.learned = data["learned"]
+    for item in data["chunks"]:
+        key = tuple(item["at"])
+        chunk = Chunk(*key, b64decode(item["tiles"]), b64decode(item["seen"]), world.number)
+        chunk.frozen_at = item["frozen_at"]
+        for values in item["creatures"]:
+            creature = Creature(*values)
+            chunk.creatures[cell_index(creature.x, creature.y)] = creature
+        world.chunks[key] = chunk
+    return world
 
 
 def copy(game: Game) -> Game:

@@ -8,14 +8,15 @@ CATCH_UP_STEPS = 64  # most steps a creature wanders while its chunk was frozen
 
 START = (16, 16)
 SAFE_START = 10  # no creature is generated this close to the start
-MAX_SPAWNS_PER_CHUNK = 3
+MAX_SPAWNS_PER_CHUNK = 3  # at home; other worlds have their own
+PORTAL_CHANCE = 4  # one chunk in this many has a portal
 
 HIT_PERCENT = 75
 PLAYER_HP = 20
 PLAYER_DAMAGE = (2, 5)
 PLAYER_REGEN = 8  # turns per health point
 
-# One entry per kind of creature.
+# The creatures of home. Those of other worlds are made up in worlds.py.
 KINDS = {
     "goblin": {
         "hp": 6,

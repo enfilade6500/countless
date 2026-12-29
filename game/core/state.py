@@ -6,9 +6,11 @@ import numpy as np
 
 from .rules import CHUNK
 
-# Tile codes. Anything other than WALL can be walked on and seen through.
+# Tile codes that mean the same in every world. The rest are the world's own
+# materials; see worlds.py.
 WALL = 0
 FLOOR = 1
+PORTAL = 2
 
 PLAYER_ID = 0
 
@@ -52,9 +54,10 @@ class Chunk:
     so two creatures can never share a cell.
     """
 
-    __slots__ = ("cx", "cy", "tiles", "seen", "tiles_grid", "seen_grid", "creatures", "frozen_at")
+    __slots__ = ("world", "cx", "cy", "tiles", "seen", "tiles_grid", "seen_grid", "creatures", "frozen_at")
 
-    def __init__(self, cx: int, cy: int, tiles: bytes, seen: bytes | None = None):
+    def __init__(self, cx: int, cy: int, tiles: bytes, seen: bytes | None = None, world: int = 0):
+        self.world = world  # the number of the world it belongs to
         self.cx = cx
         self.cy = cy
         self.tiles = bytearray(tiles)
@@ -68,6 +71,20 @@ class Chunk:
 
     def creatures_by_id(self) -> list[Creature]:
         return sorted(self.creatures.values(), key=lambda c: c.id)
+
+
+class World:
+    """A world the player has been to. What it is like is in its `nature`, which is never saved."""
+
+    __slots__ = ("number", "chunks", "came_from", "left_at", "learned", "hashes")
+
+    def __init__(self, number: int):
+        self.number = number
+        self.chunks: dict[tuple[int, int], Chunk] = {}
+        self.came_from: tuple[int, int, int] | None = None  # world, x and y of the portal last used to get here
+        self.left_at: tuple[int, int] | None = None  # where the player was on leaving
+        self.learned = 0  # a bit for each tile code whose effect the player has felt
+        self.hashes: dict = {}  # a cache for the fingerprint
 
 
 def cell_index(x: int, y: int) -> int:
