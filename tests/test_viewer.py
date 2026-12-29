@@ -13,13 +13,14 @@ pg = pytest.importorskip("pygame")
 
 from game.agent.cli import main as text_cli  # noqa: E402
 from game.core import Game, IllegalAction, load, observe, replay, save  # noqa: E402
+from game.core.worlds import nature  # noqa: E402
 from game.testkit.bots import WalkerBot  # noqa: E402
-from game.view import keys, window  # noqa: E402
+from game.view import draw, keys, tiles, window  # noqa: E402
 from game.view.__main__ import main  # noqa: E402
 from game.view.keys import Held, danger, intent, play_command, replay_command  # noqa: E402
 from game.view.layout import ZOOMS, arrange, wrap  # noqa: E402
 from game.view.playback import SNAPSHOTS, WORK, BadRecording, Playback, full_view, read  # noqa: E402
-from game.view.session import RETRY, SPACING, Session  # noqa: E402
+from game.view.session import RETRY, SPACING, Session, set_aside  # noqa: E402
 from game.view.window import PlayScreen, ReplayScreen, run  # noqa: E402
 
 ROOT = Path(__file__).parent.parent
@@ -37,7 +38,7 @@ def pygame_ready():
     pg.display.init()
     pg.font.init()
     yield
-    window.draw.forget_fonts()
+    draw.forget()
     pg.quit()
 
 
@@ -103,6 +104,19 @@ def test_other_keys():
         assert command(pg.K_q, "q") == ("quit",)
         assert command(pg.K_LSHIFT) is None
     assert play_command(pg.K_l, "", pg.KMOD_LCTRL) is None
+    assert play_command(pg.K_RETURN, "\r") == play_command(pg.K_KP_ENTER) == ("enter",)
+    assert play_command(pg.K_r, "r") == ("wake",)
+    assert play_command(pg.K_n, "N", pg.KMOD_LSHIFT) == ("new",)
+
+
+def test_the_playtest_keys():
+    shift = pg.KMOD_LSHIFT
+    # On some keyboards "<" has a key of its own, and ">" is that key with shift.
+    for forward in ((pg.K_PERIOD, ">", shift), (pg.K_PERIOD, "", shift), (pg.K_LESS, ">", shift), (pg.K_TAB, "\t")):
+        assert play_command(*forward) == ("jump", 1)
+    for back in ((pg.K_COMMA, "<", shift), (pg.K_COMMA, "", shift), (pg.K_LESS, "<"), (pg.K_TAB, "", shift)):
+        assert play_command(*back) == ("jump", -1)
+    assert play_command(pg.K_TAB, "", pg.KMOD_LALT) is None
     assert replay_command(pg.K_RIGHT) == ("skip", 1)
     assert replay_command(pg.K_LEFT, "", pg.KMOD_LSHIFT) == ("skip", -100)
 
@@ -114,6 +128,9 @@ def test_moving_into_a_creature_attacks_it():
     assert intent(("go", "s"), legal) is None
     assert intent(("wait",), legal) == ("wait",)
     assert intent(("wait",), []) is None
+    assert intent(("enter",), legal) is None and intent(("wake",), legal) is None
+    assert intent(("enter",), [("enter",)]) == ("enter",)
+    assert intent(("wake",), [("respawn",)]) == ("respawn",)
 
 
 def test_a_held_key_repeats_until_released():
@@ -130,11 +147,15 @@ def test_a_held_key_repeats_until_released():
 
 
 def test_danger_is_a_new_creature_or_a_wound():
-    calm = {"hp": 5, "creatures": [{"id": 1}]}
-    assert not danger(calm, {"hp": 6, "creatures": [{"id": 1}]})
-    assert not danger(calm, {"hp": 5, "creatures": []})
-    assert danger(calm, {"hp": 4, "creatures": []})
-    assert danger(calm, {"hp": 5, "creatures": [{"id": 1}, {"id": 2}]})
+    def after(hp, *ids, events=()):
+        return {"hp": hp, "creatures": [{"id": i} for i in ids], "events": events}
+
+    calm = after(5, 1)
+    assert not danger(calm, after(6, 1))
+    assert not danger(calm, after(5))
+    assert danger(calm, after(4))
+    assert danger(calm, after(5, 1, 2))
+    assert danger(calm, after(5, 1, events=[{"type": "harm"}]))  # healed again in the same turn
 
 
 def test_a_held_key_never_starts_an_attack(path):
@@ -376,7 +397,7 @@ def test_a_run_that_differs_or_breaks_is_reported():
 
 @pytest.mark.parametrize("text", [
     "x", "[]", "{}", '{"seed": 1}', '{"seed": "1", "log": []}', '{"seed": 1, "log": [[]]}',
-    '{"seed": 1, "log": [], "checkpoints": [3]}',
+    '{"seed": 1, "log": [], "checkpoints": [3]}', '{"seed": 1, "log": [], "format": 1}',
 ])
 def test_files_that_are_not_recordings_are_refused(path, text):
     path.write_text(text)
@@ -384,13 +405,41 @@ def test_files_that_are_not_recordings_are_refused(path, text):
         read(path)
 
 
-def test_the_full_view_adds_only_what_is_hidden():
-    game = settle_at(640)
-    seen, full = observe(game, 41, 31), full_view(game, 41, 31)
-    for known, all_ in zip(seen["map"]["rows"], full["map"]["rows"], strict=True):
-        assert all(a == k or (k == " " and a in "%'") for k, a in zip(known, all_, strict=True))
+@pytest.mark.parametrize("number", [0, 1, 6, 10])
+def test_the_full_view_adds_only_what_is_hidden(number):
+    game = settle_at(700)
+    if number:
+        game.debug("world", number)
+    seen, full = observe(game, 61, 61), full_view(game, 61, 61)
+    left, top = full["map"]["left"], full["map"]["top"]
+    hidden = full["map"].pop("hidden")
+    assert full["map"] == seen["map"]
+    count = 0
+    for y, (known, more) in enumerate(zip(seen["map"]["tiles"], hidden, strict=True), top):
+        for x, (k, m) in enumerate(zip(known, more, strict=True), left):
+            code = game.tile(x, y)
+            assert m == (chr(65 + code) if k == " " and code is not None else " ")
+            assert m == " " or full["materials"][m]["glyph"] == game.nature.materials[code].glyph
+            count += m != " "
+    assert count > 500
     assert [c for c in full["creatures"] if not c.get("hidden")] == seen["creatures"]
     assert any(c.get("hidden") for c in full["creatures"])
+
+
+def test_playback_announces_each_world():
+    playback = Playback(7, [("wait",), ("enter",), ("wait",), ("enter",), ("wait",)])
+    shown = {}
+    for place in (1, 2, 3, 4, 5, 2, 1, 4):
+        playback.jump(place)
+        world = settle(playback).arrived()
+        assert shown.setdefault(place, world) == world  # going back tells the same
+    assert [shown[place] is not None for place in (1, 2, 3, 4, 5)] == [False, True, False, True, False]
+    assert shown[4] == {"number": 0, "name": "Home"}
+    playback.playing = True
+    playback.goal = 5
+    playback.tick(0)
+    playback.playing = True  # long enough to read it while playing
+    assert playback.arrived() == shown[4]
 
 
 def settle_at(place: int) -> Game:
@@ -481,10 +530,75 @@ def test_a_held_key_stops_when_a_creature_appears(path):
     assert game.turn == 7
 
 
-def test_death_and_a_new_run(path, pygame_ready):
+def test_waking_up_after_death(path, pygame_ready):
     screen = PlayScreen(Session.start(7, path))
     screen.key_down(pg.K_r, "r", 0, 0.0)
-    assert screen.session.game.seed == 7  # R does nothing while alive
+    assert screen.session.game.turn == 0  # R does nothing while alive
+    step_into(screen.session)
+    kill(screen.session)
+    game = screen.session.game
+    words = screen.scene(9, 9).ending
+    assert words[0] == "You died" and "goblin" in words[1] and any(w.startswith("R: wake up") for w in words)
+    screen.key_down(pg.K_GREATER, ">", 0, 0.0)  # the dead do not travel
+    assert game.world.number == 0
+    screen.key_down(pg.K_r, "r", 0, 0.0)
+    assert game.log[-1] == ("respawn",) and game.player.alive and screen.held.key is None
+    assert screen.scene(9, 9).ending == []
+    screen.close()
+    assert load(path).fingerprint() == game.fingerprint()
+
+
+def test_enter_steps_into_a_portal_once(path, pygame_ready):
+    screen = PlayScreen(Session.start(7, path))
+    game = screen.session.game
+    assert "Enter" in screen.scene(9, 9).prompt
+    without = pixels(screen)
+    screen.key_down(pg.K_RETURN, "\r", 0, 0.0)
+    assert game.log == [("enter",)] and game.world.number > 0
+    screen.tick(9.0)  # still held, and standing on a portal again
+    assert game.turn == 1
+    name, below = screen.scene(9, 9).banner
+    assert name == game.nature.name and str(game.world.number) in below
+    with_banner = pixels(screen)
+    screen.banner = None
+    assert with_banner != pixels(screen) != without
+    screen.banner = name, below
+    screen.key_down(pg.K_RIGHT, "", 0, 9.0)  # the banner goes, and the key still counts
+    assert screen.banner is None and game.log[-1] == ("move", "e")
+    assert screen.scene(9, 9).prompt is None
+    screen.key_down(pg.K_RETURN, "\r", 0, 9.0)
+    assert len(game.log) == 2
+
+
+def test_jumping_between_worlds_for_playtests(path):
+    screen = PlayScreen(Session.start(7, path))
+    game = screen.session.game
+    screen.key_down(pg.K_COMMA, "<", pg.KMOD_LSHIFT, 0.0)  # there is none before home
+    assert game.log == []
+    for key, text, mod, number in (
+        (pg.K_PERIOD, ">", pg.KMOD_LSHIFT, 1), (pg.K_TAB, "\t", 0, 2),
+        (pg.K_COMMA, "<", pg.KMOD_LSHIFT, 1), (pg.K_TAB, "", pg.KMOD_LSHIFT, 0),
+    ):
+        screen.key_down(key, text, mod, 0.0)
+        screen.tick(9.0)  # held down, it does not repeat
+        assert game.world.number == number and game.log[-1] == ("debug", "world", number)
+        assert screen.banner[0] == game.nature.name
+    screen.session.save()
+    assert load(path).fingerprint() == game.fingerprint() == replay(7, game.log).fingerprint()
+
+
+def test_a_world_change_made_elsewhere_is_announced(path):
+    screen = PlayScreen(Session.start(7, path))
+    theirs = load(path)
+    theirs.debug("world", 3)
+    save(theirs, path)
+    assert screen.tick(0.0) and screen.banner[0] == theirs.nature.name
+
+
+def test_death_and_a_new_run(path, pygame_ready):
+    screen = PlayScreen(Session.start(7, path))
+    screen.key_down(pg.K_n, "N", pg.KMOD_LSHIFT, 0.0)
+    assert screen.session.game.seed == 7 and screen.session.game.turn == 0  # nothing while alive
     kill(screen.session)
     assert screen.scene(9, 9).ending[0] == "You died"
     seed = screen.next_seed
@@ -493,7 +607,7 @@ def test_death_and_a_new_run(path, pygame_ready):
     screen.key_down(pg.K_RIGHT, "", 0, 0.0)
     assert screen.session.game.turn == turn
     pixels(screen)
-    screen.key_down(pg.K_r, "r", 0, 0.0)
+    screen.key_down(pg.K_n, "N", pg.KMOD_LSHIFT, 0.0)
     assert load(path).seed == seed and load(path).turn == 0
     assert not load(next(path.parent.glob("run-seed7-turn*.json"))).player.alive
 
@@ -534,23 +648,67 @@ def test_a_click_on_the_bar_jumps(pygame_ready):
     assert screen.playback.goal == 50
 
 
-def test_nothing_hidden_changes_the_picture(path, pygame_ready):
+@pytest.mark.parametrize("number", [0, 1, 4, 10])
+def test_nothing_hidden_changes_the_picture(number, path, pygame_ready):
     # Two games alike to the player: the second has other walls and creatures out of sight.
     screen = PlayScreen(Session.start(1, path))
-    before = pixels(screen)
     game = screen.session.game
+    if number:
+        game.debug("world", number)
+        game.last_events.clear()
+    before = pixels(screen)
     hidden = [(x, y) for y in range(8, 25) for x in range(4, 29)
               if game.is_free(x, y) and not game.window("seen", x, y, 1, 1)[0, 0]]
     assert len(hidden) > 5
-    game.debug("spawn", "goblin", *hidden[0])
+    lair = next(place for place in hidden if game.is_free(*place, game.nature.species["goblin"]))
+    game.debug("spawn", "goblin", *lair)
     game.last_events.clear()
-    for x, y in hidden[1:]:
+    hidden.remove(lair)
+    for x, y in hidden:
         game.chunks[x // 32, y // 32].tiles_grid[y % 32, x % 32] = 0
     assert pixels(screen) == before
     replaying = ReplayScreen(Playback(1, []), "x")
     without = pixels(replaying)
     replaying.command(("full",))
     assert pixels(replaying) != without  # the test would notice, and the switch works
+
+
+def test_what_a_material_does_is_shown_only_once_known(path, pygame_ready):
+    view = observe(PlayScreen(Session.start(7, path)).session.game)
+    ground = view["materials"]["B"]
+    assert draw._effect(ground) == "?" and draw._effect({**ground, "effect": "harms (heat)"}) == "harms (heat)"
+    assert draw._effect({**ground, "effect": ""}) == "harmless"
+
+
+def test_every_world_is_legible():
+    """Brightness alone tells ground from what blocks it, in any colours the worlds come up with."""
+    for number in range(300):
+        for m in nature(7, number).materials:
+            for level in (tiles.GROUND, tiles.PATCH, tiles.SOLID, tiles.DEEP, tiles.SHALLOW):
+                assert abs(tiles.brightness(tiles.toned(m.colour, level)) - level) < 2
+        for s in nature(7, number).species.values():
+            assert tiles.brightness(tiles.toned(s.colour, 185)) > 180
+    assert tiles.SOLID > 1.7 * max(tiles.GROUND, tiles.PATCH, tiles.SHALLOW, tiles.DEEP)
+
+
+def test_each_kind_of_cell_looks_different(pygame_ready):
+    def picture(glyph, state=tiles.SEEN, size=20):
+        image = tiles._cell(glyph, (120, 120, 120), None, state, False, 0, size)
+        return pg.image.tobytes(image, "RGB")
+
+    glyphs = ".#&*-~\">:;^=+"  # all one grey, so only shape and brightness differ
+    assert {m.glyph for n in range(300) for m in nature(7, n).materials} == set(glyphs)
+    assert len({picture(g, state) for g in glyphs for state in range(3)}) == 3 * len(glyphs)
+
+
+def test_moods_look_different(pygame_ready):
+    seen = set()
+    for mood in ("hunting", "fleeing", "unaware"):
+        surface = pg.Surface((24, 24))
+        creature = {"mood": mood, "colour": (120, 120, 120), "glyph": "r", "hp": 1, "max_hp": 1}
+        draw._creature(surface, surface.get_rect(), creature)
+        seen.add(pg.image.tobytes(surface, "RGB"))
+    assert len(seen) == 3
 
 
 def test_drawing_is_given_no_game(path):
@@ -570,7 +728,9 @@ def test_every_scene_can_be_painted(size, path, pygame_ready):
     play.session.view = observe(play.session.game)
     play.session.step(("attack", "e"))
     play.session.problem = "Cannot save: disk full"
-    for screen in (play, back):
+    away = PlayScreen(Session.start(9, path.with_name("away.json")))
+    away.command(("jump", 1))
+    for screen in (play, back, away):
         for zoom in (ZOOMS[0], 0, ZOOMS[-1]):
             screen.zoom = zoom
             for screen.help in (True, False):
@@ -596,6 +756,34 @@ def test_the_command_line(path, capsys, monkeypatch):
     assert str(load(path).seed) in capsys.readouterr().out
 
 
+def test_a_run_from_an_earlier_version_is_kept_and_a_new_one_begun(path, capsys, monkeypatch):
+    shown = []
+    monkeypatch.setattr(window, "run", shown.append)
+    old = json.dumps({"format": 1, "seed": 7, "log": [["wait"]]})
+    for name in ("run-format1.json", "run-format1-2.json"):
+        path.write_text(old)
+        assert main(["play", "--save", str(path)]) == 0
+        assert (path.parent / name).read_text() == old  # neither changed nor lost
+        assert load(path).turn == 0
+        out = capsys.readouterr().out
+        assert "earlier version" in out and name in out and "new one starts" in out
+        assert name in shown[-1].session.messages[-1][1]  # said in the window too
+    path.write_text(old)
+    assert main(["play", "--seed", "5", "--save", str(path)]) == 0 and load(path).seed == 5
+    assert main(["play", "--save", str(path)]) == 0 and load(path).seed == 5  # the new one goes on
+
+
+@pytest.mark.parametrize("text", [
+    "notes", "[]", "", '{"format": 2, "seed": 1, "log": []}', '{"format": 99, "seed": 1, "log": []}', '{"format": 1}',
+])
+def test_a_damaged_or_unknown_file_is_not_touched(path, text, capsys):
+    path.write_text(text)
+    assert set_aside(path) is None
+    assert main(["play", "--save", str(path)]) == 1
+    assert capsys.readouterr().err.count("\n") == 1
+    assert path.read_text() == text and list(path.parent.iterdir()) == [path]
+
+
 def test_a_refused_step_is_not_hidden(path):
     # The screen asks only for legal actions, so a refusal is a bug and must be loud.
     with pytest.raises(IllegalAction):
@@ -604,4 +792,5 @@ def test_a_refused_step_is_not_hidden(path):
 
 def test_the_help_names_every_command():
     words = " ".join(f"{name} {text}" for name, text in keys.PLAY_HELP)
-    assert "y u b n" in words and "Quit" in words and "Attack" in words
+    for part in ("y u b n", "Quit", "Attack", "Enter", "PLAYTEST", "wakes you up", "Shift+N"):
+        assert part in words

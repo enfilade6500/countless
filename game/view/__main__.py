@@ -47,18 +47,25 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _play(args) -> int:
-    from .session import Session, new_seed
+    from .session import Session, new_seed, set_aside
     from .window import PlayScreen, run
 
-    seed = args.seed
+    seed, note = args.seed, None
+    kept = set_aside(args.save)
+    if kept:
+        note = f"The run in {args.save} is from an earlier version and cannot go on. It is kept as {kept.name}."
+        print(note)
     if seed is not None and args.save.exists() and not args.force:
         raise FileExistsError(
             f"{args.save} already holds a run; add --force to replace it, or --save to use another file"
         )
     if seed is None and not args.save.exists():
         seed = new_seed()
-        print(f"No run at {args.save}, so a new one starts there with seed {seed}.")
+        why = "" if kept else f"No run at {args.save}. "
+        print(f"{why}A new one starts there with seed {seed}.")
     session = Session(args.save) if seed is None else Session.start(seed, args.save)
+    if note:
+        session.messages.append((session.game.turn, note))
     run(PlayScreen(session))
     print(f"Turn {session.game.turn} is saved in {session.path}")
     return 0

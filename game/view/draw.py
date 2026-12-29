@@ -1,7 +1,7 @@
 """Paints a view. It is given plain data only, never the game, so it cannot show hidden state.
 
-The look is a placeholder: letters and simple shapes on coloured cells. Nothing
-that matters is told by colour alone.
+Letters and simple shapes on coloured cells; the cells themselves are in
+`tiles.py`. Nothing that matters is told by colour alone.
 """
 
 from dataclasses import dataclass, field
@@ -9,14 +9,13 @@ from dataclasses import dataclass, field
 import pygame as pg
 
 from game.agent.view import offset
-from game.core.observe import KNOWN_WALL, REMEMBERED_FLOOR, UNKNOWN, VISIBLE_FLOOR
 from game.core.rules import CHUNK
 from game.core.state import PLAYER_ID
 
+from . import tiles
 from .layout import Layout, Rect, wrap
-from .playback import HIDDEN_FLOOR, HIDDEN_WALL
+from .tiles import BACKGROUND, toned
 
-BACKGROUND = (11, 12, 18)
 PANEL = (24, 26, 36)
 EDGE = (52, 56, 74)
 TEXT = (226, 228, 236)
@@ -26,16 +25,9 @@ GOOD = (112, 200, 130)
 BAD = (240, 104, 92)
 WHITE = (255, 255, 255)
 
-FLOOR_NOW, FLOOR_DOT = (74, 68, 62), (124, 114, 102)
-FLOOR_BEFORE = (38, 42, 56)
-WALL_NOW, WALL_NOW_TOP = (134, 118, 98), (176, 158, 132)
-WALL_BEFORE, WALL_BEFORE_TOP = (58, 63, 82), (76, 82, 104)
-FLOOR_HIDDEN = (46, 28, 58)
-WALL_HIDDEN, WALL_HIDDEN_TOP = (84, 54, 108), (106, 72, 132)
-
 YOU = (44, 104, 178)
-HUNTING = (196, 48, 44)
-UNAWARE = (150, 206, 160)
+HUNTING = (226, 40, 40)
+FLEEING = (120, 190, 255)
 
 
 @dataclass
@@ -48,6 +40,8 @@ class Scene:
     scroll: int = 0  # how many lines the messages are scrolled back
     compass: bool = False  # draw the movement keys in the side panel
     warning: str | None = None
+    prompt: str | None = None  # something the player can do right here
+    banner: tuple[str, str] | None = None  # on arriving in a world: its name, and a line below it
     full: bool = False  # the view holds more than the player knows
     progress: dict | None = None  # playback only; see _bar
     help: list[tuple[str, str]] | None = None
@@ -63,9 +57,10 @@ def _font(size: int) -> pg.font.Font:
     return _fonts[size]
 
 
-def forget_fonts() -> None:
-    """Fonts die with pygame.font.quit(), so drop them when a window closes."""
+def forget() -> None:
+    """Fonts die with pygame.font.quit(), so drop them, and the cells, when a window closes."""
     _fonts.clear()
+    tiles.forget()
 
 
 def paint(surface: pg.Surface, layout: Layout, scene: Scene) -> None:
@@ -74,6 +69,10 @@ def paint(surface: pg.Surface, layout: Layout, scene: Scene) -> None:
     _map(surface, layout, scene)
     if scene.full:
         _label(surface, layout, "FULL STATE: includes what the player cannot know")
+    if scene.prompt:
+        _prompt(surface, layout, scene.prompt)
+    if scene.banner:
+        _banner(surface, layout, *scene.banner)
     if scene.ending and not scene.help:
         _ending(surface, layout, scene.ending)
     for rect, part in ((layout.side, _side), (layout.log, _log), (layout.bar, _bar)):
@@ -110,12 +109,9 @@ def _measure(size: int):
 
 def _map(surface, layout: Layout, scene: Scene) -> None:
     view, size = scene.view, layout.cell
-    left, top, rows = view["map"]["left"], view["map"]["top"], view["map"]["rows"]
-    for row, line in enumerate(rows):
-        for column, glyph in enumerate(line):
-            if glyph != UNKNOWN:
-                rect = pg.Rect(*layout.cell_at(column, row), size, size)
-                _cell(surface, rect, glyph, glyph == KNOWN_WALL and _beside_visible(rows, column, row))
+    left, top = view["map"]["left"], view["map"]["top"]
+    origin = layout.cell_at(0, 0)
+    surface.blits(tiles.cells(view["map"], view["materials"], size, origin), doreturn=False)
     if scene.full:
         _chunk_lines(surface, layout, left, top)
 
@@ -124,30 +120,11 @@ def _map(surface, layout: Layout, scene: Scene) -> None:
 
     for creature in view["creatures"]:
         _creature(surface, place(creature["x"], creature["y"]), creature)
-    _player(surface, place(view["x"], view["y"]), view["alive"])
-    _blows(surface, layout, view["events"], place)
-
-
-def _beside_visible(rows: list[str], column: int, row: int) -> bool:
-    """The view does not say which walls are in sight, so light those that touch floor in sight."""
-    around = rows[max(0, row - 1) : row + 2]
-    return any(VISIBLE_FLOOR in line[max(0, column - 1) : column + 2] for line in around)
-
-
-def _cell(surface, rect: pg.Rect, glyph: str, lit: bool) -> None:
-    if glyph in (KNOWN_WALL, HIDDEN_WALL):
-        if glyph == HIDDEN_WALL:
-            front, face = WALL_HIDDEN, WALL_HIDDEN_TOP
-        else:
-            front, face = (WALL_NOW, WALL_NOW_TOP) if lit else (WALL_BEFORE, WALL_BEFORE_TOP)
-        surface.fill(front, rect)
-        surface.fill(face, (rect.x, rect.y, rect.width - 1, rect.height * 3 // 4))
-        return
-    color = {VISIBLE_FLOOR: FLOOR_NOW, REMEMBERED_FLOOR: FLOOR_BEFORE, HIDDEN_FLOOR: FLOOR_HIDDEN}[glyph]
-    surface.fill(color, rect)
-    if glyph == VISIBLE_FLOOR:  # the dot tells it from remembered floor without colour
-        dot = max(2, rect.width // 10)
-        surface.fill(FLOOR_DOT, (rect.centerx - dot // 2, rect.centery - dot // 2, dot, dot))
+    # On a portal you are drawn smaller, so that its ring shows around you.
+    here = view["map"]["tiles"][view["y"] - top][view["x"] - left]
+    on_portal = here != " " and view["materials"][here.upper()]["glyph"] == ">"
+    _player(surface, place(view["x"], view["y"]), view["alive"], on_portal)
+    _blows(surface, layout, view, place)
 
 
 def _chunk_lines(surface, layout: Layout, left: int, top: int) -> None:
@@ -161,51 +138,92 @@ def _chunk_lines(surface, layout: Layout, left: int, top: int) -> None:
 
 
 def _creature(surface, rect: pg.Rect, creature: dict) -> None:
-    """Hunting you: a filled disc with "!". Unaware: an empty ring."""
-    radius = rect.width * 9 // 20
-    letter = creature["kind"][0]
-    if creature["alert"]:
+    """Hunting you: a bright disc in a red ring, with "!". Unaware: a dark one. Fleeing: dark, with ">>"."""
+    radius, mood = rect.width * 9 // 20, creature["mood"]
+    colour = toned(creature["colour"], 185)
+    # A dark edge first, so that it stands out from ground of any colour.
+    pg.draw.circle(surface, BACKGROUND, rect.center, radius + max(1, rect.width // 14))
+    if mood == "hunting":
         pg.draw.circle(surface, HUNTING, rect.center, radius)
-        pg.draw.circle(surface, WHITE, rect.center, radius, max(1, rect.width // 20))
-        _in_middle(surface, letter, rect, rect.width, WHITE)
-        badge = pg.Rect(0, 0, max(9, rect.width * 2 // 5), max(9, rect.width * 2 // 5))
-        badge.center = rect.right - badge.width // 3, rect.top + badge.height // 3
-        pg.draw.circle(surface, ACCENT, badge.center, badge.width // 2)
-        _in_middle(surface, "!", badge, badge.width * 5 // 4, BACKGROUND)
+        pg.draw.circle(surface, colour, rect.center, radius - max(2, rect.width // 10))
+        _in_middle(surface, creature["glyph"], rect, rect.width * 9 // 10, BACKGROUND)
     else:
-        pg.draw.circle(surface, BACKGROUND, rect.center, radius)
-        pg.draw.circle(surface, UNAWARE, rect.center, radius, max(1, rect.width // 14))
-        _in_middle(surface, letter, rect, rect.width * 9 // 10, UNAWARE)
+        ring = FLEEING if mood == "fleeing" else colour
+        pg.draw.circle(surface, ring, rect.center, radius, max(1, rect.width // 16))
+        _in_middle(surface, creature["glyph"], rect, rect.width * 9 // 10, colour)
+    if mood != "unaware":
+        badge = pg.Rect(0, 0, max(10, rect.width * 9 // 20), max(10, rect.width * 9 // 20))
+        badge.center = rect.right - badge.width // 3, rect.top + badge.height // 3
+        pg.draw.circle(surface, BACKGROUND, badge.center, badge.width // 2 + 1)
+        pg.draw.circle(surface, ACCENT if mood == "hunting" else FLEEING, badge.center, badge.width // 2)
+        if mood == "hunting":
+            _in_middle(surface, "!", badge, badge.width * 5 // 4, BACKGROUND)
+        else:
+            step = max(2, badge.width // 5)
+            for x in (badge.centerx - step // 2, badge.centerx + step + step // 2):
+                points = [(x - step, badge.centery - step), (x, badge.centery), (x - step, badge.centery + step)]
+                pg.draw.lines(surface, BACKGROUND, False, points, max(1, badge.width // 8))
     if creature["hp"] < creature["max_hp"]:
         thick = max(3, rect.height // 8)
         bar = pg.Rect(rect.x + 1, rect.bottom - thick, rect.width - 2, thick)
         _meter(surface, bar, creature["hp"] / creature["max_hp"], GOOD)
 
 
-def _player(surface, rect: pg.Rect, alive: bool) -> None:
-    body = rect.inflate(-rect.width // 10, -rect.height // 10)
+def _player(surface, rect: pg.Rect, alive: bool, small: bool = False) -> None:
+    share = 4 if small else 10
+    body = rect.inflate(-rect.width // share, -rect.height // share)
     fill, ink = (YOU, WHITE) if alive else (EDGE, DIM)
+    around = body.inflate(2, 2)
+    pg.draw.rect(surface, BACKGROUND, around, border_radius=rect.width // 5)
     pg.draw.rect(surface, fill, body, border_radius=rect.width // 5)
     pg.draw.rect(surface, ink, body, max(1, rect.width // 16), border_radius=rect.width // 5)
-    _in_middle(surface, "@" if alive else "%", body, rect.width * 9 // 10, ink)
+    _in_middle(surface, "@" if alive else "%", body, body.width, ink)
 
 
-def _blows(surface, layout: Layout, events: list[dict], place) -> None:
-    """The damage dealt this turn, above whoever took it."""
+def _blows(surface, layout: Layout, view: dict, place) -> None:
+    """What this turn did to health, beside whoever it happened to, and a line for each shot."""
     struck: dict[tuple, int] = {}
-    for event in events:
+    mended = False
+    at_now = {c["id"]: (c["x"], c["y"]) for c in view["creatures"]}
+    for event in view["events"]:
         if event["type"] == "attack":
             key = event["target"] == PLAYER_ID, tuple(event["at"])
             struck[key] = struck.get(key, 0) + event["damage"]
+            if event.get("far") and event["id"] in at_now:
+                _shot(surface, place(*at_now[event["id"]]), place(*event["at"]))
+        elif event["type"] == "harm":
+            key = True, tuple(event["at"])
+            struck[key] = struck.get(key, 0) + event["damage"]
+        elif event["type"] == "mend":
+            mended = True
     size = max(14, layout.cell * 3 // 4)
+
+    def write(text: str, x: int, y: int, color) -> None:
+        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (1, 1), (2, 2)):
+            _write(surface, text, x + dx, y + dy, size, BACKGROUND, 0.5)
+        _write(surface, text, x, y, size, color, 0.5)
+
     for (you, at), damage in struck.items():
         rect = place(*at)
-        text = f"-{damage}" if damage else "miss"
         # Yours goes below you, so that it does not cover a creature's.
         y = rect.bottom if you else rect.top - _font(size).get_height()
-        for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1), (1, 1), (2, 2)):
-            _write(surface, text, rect.centerx + dx, y + dy, size, BACKGROUND, 0.5)
-        _write(surface, text, rect.centerx, y, size, BAD if you else ACCENT, 0.5)
+        write(f"-{damage}" if damage else "miss", rect.centerx, y, BAD if you else ACCENT)
+    if mended:
+        rect = place(view["x"], view["y"])
+        write("+", rect.right, rect.top - size // 3, GOOD)
+
+
+def _shot(surface, start: pg.Rect, end: pg.Rect) -> None:
+    """A dashed line, from the edge of the one who shot to the edge of the one shot at."""
+    way = pg.Vector2(end.center) - start.center
+    length = way.length() - start.width
+    if length <= 0:
+        return
+    way.normalize_ip()
+    first, dash = pg.Vector2(start.center) + way * (start.width / 2), max(3, start.width // 5)
+    for wide, color in ((max(3, start.width // 8), BACKGROUND), (max(1, start.width // 16), BAD)):
+        for at in range(0, round(length), 2 * dash):
+            pg.draw.line(surface, color, first + way * at, first + way * min(at + dash, length), wide)
 
 
 def _meter(surface, rect: pg.Rect, share: float, color) -> None:
@@ -246,12 +264,20 @@ def _side(surface, layout: Layout, scene: Scene) -> None:
     _meter(surface, pg.Rect(x, y, right - x, size * 2 // 3), share, BAD if low else GOOD)
     y += line * 5 // 4
 
+    for part in wrap(f"World {view['world']['number']}: {view['world']['name']}", right - x, _measure(size)):
+        _write(surface, part, x, y, size, ACCENT)
+        y += line
+    _write(surface, view["place"], x, y, size)
+    y += line * 5 // 4
+
     # The foot of the panel is laid out first, from the bottom up; creatures get what is left.
     notes = [part for text in scene.hint for part in wrap(text, right - x, _measure(size))]
     bottom -= len(notes) * line
     for i, note in enumerate(notes):
         _write(surface, note, x, bottom + i * line, size, DIM)
-    if scene.compass:
+    bottom -= pad
+    # It is in the help too, so a low window can do without.
+    if scene.compass and height > 28 * line:
         key = round(size * 1.5)
         bottom -= 3 * key + pad
         _compass(surface, x, bottom, key)
@@ -266,7 +292,56 @@ def _side(surface, layout: Layout, scene: Scene) -> None:
         for i, text in enumerate(lines):
             _write(surface, text, x, bottom + i * line, size, BAD)
         bottom -= pad
+    # Creatures matter most, so leave room for some, and for words about the nearest, before the materials.
+    met = len(view["creatures"])
+    wanted = line * (4 + 2 * min(3, met) if met else 2) + 2 * pad
+    materials = _in_sight(view)
+    free = (bottom - y) // line - 1
+    room = min(len(materials), max(2, free - round(wanted / line)))
+    if room > 0 and free - room > 4:
+        bottom -= (room + 1) * line
+        _materials(surface, layout, materials, room, x, bottom, right)
+        bottom -= pad
     _nearby(surface, layout, scene, x, y, right, bottom)
+
+
+def _in_sight(view: dict) -> list[dict]:
+    """The materials in sight, the most common first, so that the list does not jump about."""
+    text = "".join(view["map"]["tiles"])
+    return [m for letter, m in sorted(view["materials"].items(), key=lambda item: (-text.count(item[0]), item[0]))
+            if letter in text]
+
+
+def _effect(material: dict) -> str:
+    """What the player has found out. "?" stands on everything untried alike, so it hints at nothing."""
+    if material["glyph"] == ">":
+        return ""
+    if not material["walk"]:
+        return "in the way"
+    return "?" if material["effect"] is None else material["effect"] or "harmless"
+
+
+def _materials(surface, layout: Layout, materials: list[dict], room: int, x: int, y: int, right: int) -> None:
+    size, line = layout.text, layout.line
+    _write(surface, "Around you", x, y, size, ACCENT)
+    if room < len(materials):
+        _write(surface, f"{len(materials) - room} more", right, y, size, DIM, 1)
+    for i, material in enumerate(materials[:room], 1):
+        surface.blit(tiles.sample(material, line - 2), (x, y + i * line))
+        text = x + line + layout.pad // 2
+        effect = _effect(material)
+        known = effect not in ("?", "in the way", "harmless")
+        used = _write(surface, effect, right, y + i * line, size, TEXT if known else DIM, 1)
+        name = _shortened(material["name"], right - text - used - layout.pad, size)
+        _write(surface, name, text, y + i * line, size)
+
+
+def _shortened(text: str, width: int, size: int) -> str:
+    if _measure(size)(text) <= width:
+        return text
+    while text and _measure(size)(text + "..") > width:
+        text = text[:-1]
+    return text.rstrip() + ".."
 
 
 def _compass(surface, x: int, y: int, key: int) -> None:
@@ -289,23 +364,32 @@ def _nearby(surface, layout: Layout, scene: Scene, x: int, y: int, right: int, b
     if not creatures:
         _write(surface, "nothing", x, y, size, DIM)
         return
-    entry = 2 * line + layout.pad // 2
+    gap = layout.pad // 2
+    entry = 2 * line + gap
     room = max(0, bottom - y) // entry
     if room < len(creatures):
         room = max(0, bottom - y - line) // entry
-    for creature in creatures[:room]:
-        icon = pg.Rect(x, y + line // 6, line * 5 // 3, line * 5 // 3)
+    # The nearest is described in words, if every creature still fits.
+    words = creatures[0]["look"].rstrip(".")
+    look = wrap(f"{words[:1].upper()}{words[1:]}.", right - x, _measure(size))
+    if y + len(creatures) * entry + len(look) * line > bottom:
+        look = []
+    for i, creature in enumerate(creatures[:room]):
+        icon = pg.Rect(x + gap // 2, y + line // 6, line * 5 // 3, line * 5 // 3)
         _creature(surface, icon, {**creature, "hp": creature["max_hp"]})
         text = icon.right + layout.pad
         hidden = " (unseen)" if creature.get("hidden") else ""
-        _write(surface, f"{creature['kind']} #{creature['id']}{hidden}", text, y, size)
-        _write(surface, f"{creature['hp']}/{creature['max_hp']}", right, y, size, DIM, 1)
-        mood = "hunting" if creature["alert"] else "unaware"
+        used = _write(surface, f"{creature['hp']}/{creature['max_hp']}", right, y, size, DIM, 1)
+        name = _shortened(f"{creature['kind']} #{creature['id']}{hidden}", right - text - used - gap, size)
+        _write(surface, name, text, y, size)
         where = offset(creature["x"] - view["x"], creature["y"] - view["y"])
         for word in ("east", "west", "south", "north"):
             where = where.replace(f" {word}", word[0].upper())
-        _write(surface, f"{mood}, {where.replace(',', '')}", text, y + line, size, DIM)
+        _write(surface, f"{creature['mood']}, {where.replace(',', '')}", text, y + line, size, DIM)
         y += entry
+        for part in look if i == 0 else ():
+            _write(surface, part, x, y, size)
+            y += line
     if room < len(creatures):
         _write(surface, f"and {len(creatures) - room} more", x, y, size, DIM)
 
@@ -374,6 +458,27 @@ def _bar(surface, layout: Layout, scene: Scene) -> None:
 def _panel(surface, rect: pg.Rect, border) -> None:
     pg.draw.rect(surface, PANEL, rect, border_radius=8)
     pg.draw.rect(surface, border, rect, 2, border_radius=8)
+
+
+def _prompt(surface, layout: Layout, text: str) -> None:
+    """At the foot of the map."""
+    x, y, width, height = layout.map
+    wide, tall = _measure(layout.text)(text) + 3 * layout.pad, layout.line + layout.pad
+    rect = pg.Rect(x + (width - wide) // 2, y + height - tall - layout.pad, wide, tall)
+    _panel(surface, rect, WHITE)
+    _in_middle(surface, text, rect, layout.text, WHITE)
+
+
+def _banner(surface, layout: Layout, name: str, below: str) -> None:
+    """High on the map, clear of the player in the middle."""
+    x, y, width, height = layout.map
+    big, size, pad = layout.text * 5 // 2, layout.text, layout.pad
+    wide = min(width, max(_measure(big)(name), _measure(size)(below)) + 8 * pad)
+    tall = _font(big).get_height() + _font(size).get_height() + 2 * pad
+    rect = pg.Rect(x + (width - wide) // 2, y + max(3 * pad, height // 5 - tall // 2), wide, tall)
+    _panel(surface, rect, ACCENT)
+    _write(surface, name, rect.centerx, rect.y + pad, big, ACCENT, 0.5)
+    _write(surface, below, rect.centerx, rect.bottom - pad - _font(size).get_height(), size, TEXT, 0.5)
 
 
 def _ending(surface, layout: Layout, lines: list[str]) -> None:

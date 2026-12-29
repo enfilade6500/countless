@@ -1,5 +1,6 @@
 """A run being played, and the file it lives in. Knows nothing of windows."""
 
+import json
 import os
 import secrets
 from collections.abc import Callable
@@ -9,6 +10,7 @@ from time import monotonic
 from game.agent.view import describe_all
 from game.core import BadSave, Game, load, observe, save
 from game.core.replay import apply
+from game.core.save import FORMAT
 
 # A save rewrites the whole file, which costs more as the world grows. Spacing
 # saves by this many times their own cost keeps them to a tenth of the time.
@@ -19,6 +21,23 @@ RETRY = 5  # seconds to wait after a save failed
 def new_seed() -> int:
     """Short enough to read out and type again."""
     return secrets.randbelow(1_000_000)
+
+
+def set_aside(path: Path) -> Path | None:
+    """If the file holds a run from an earlier version, give it another name and return that.
+
+    Any other file is left alone, a damaged one too, because it might still be mended.
+    """
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, ValueError):
+        return None
+    found = data.get("format") if isinstance(data, dict) else None
+    if type(found) is not int or found >= FORMAT or "seed" not in data or "log" not in data:
+        return None
+    kept = _free_name(path, f"format{found}")
+    os.replace(path, kept)
+    return kept
 
 
 class Session:
@@ -54,9 +73,16 @@ class Session:
 
     def step(self, action: tuple) -> bool:
         """Play one turn. False if it was not played, because the file had moved on."""
+        return self._change(self.game.step, action)
+
+    def debug(self, *command) -> bool:
+        """The same for a debug command, which is logged like a turn. For playtests."""
+        return self._change(self.game.debug, *command)
+
+    def _change(self, change: Callable, *args) -> bool:
         if self.sync():
             return False  # the key was meant for a world that is no longer there
-        self.game.step(action)
+        change(*args)
         self.view = observe(self.game)
         self._tell(self.view)
         self.unsaved = True

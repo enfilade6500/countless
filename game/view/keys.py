@@ -17,7 +17,11 @@ PLAY_HELP = [
     ("Diagonals", "y u b n, or Home PgUp End PgDn"),
     ("Attack", "move into a creature"),
     ("Wait a turn", ".  space  numpad 5"),
+    ("Step into a portal", "Enter, while standing on it"),
+    ("When dead", "R wakes you up, Shift+N is a new run"),
     ("Hold a key", "to repeat it; it stops at danger"),
+    ("PLAYTEST: next world", ">  or Tab"),
+    ("PLAYTEST: previous", "<  or Shift+Tab"),
     ("Older messages", "mouse wheel, or [ and ]"),
     ("Size", "+ and -"),
     ("Help", "? or F1"),
@@ -38,15 +42,24 @@ REPLAY_HELP = [
 
 
 def play_command(key: int, text: str = "", mod: int = 0) -> tuple | None:
-    """The command for a key while playing: ("go", direction), ("wait",), ("new",) or a shared one."""
+    """The command for a key while playing, or None. ("jump", by) goes to another world, for playtests."""
     if mod & (pg.KMOD_CTRL | pg.KMOD_ALT | pg.KMOD_META):
         return None  # a shortcut meant for the system must not cost a turn
+    shift = mod & pg.KMOD_SHIFT
+    if text in (">", "<") or (shift and key in (pg.K_PERIOD, pg.K_COMMA)):
+        return "jump", 1 if text == ">" or (key == pg.K_PERIOD and text != "<") else -1
+    if key == pg.K_TAB:
+        return "jump", -1 if shift else 1
+    if key == pg.K_n and shift:
+        return ("new",)
     if key in DIRECTION_KEYS:
         return "go", DIRECTION_KEYS[key]
     if key in (pg.K_SPACE, pg.K_KP5) or text == ".":
         return ("wait",)
     if key == pg.K_r:
-        return ("new",)
+        return ("wake",)
+    if key in (pg.K_RETURN, pg.K_KP_ENTER):
+        return ("enter",)
     return _shared(key, text, mod)
 
 
@@ -83,16 +96,24 @@ def _shared(key: int, text: str, mod: int) -> tuple | None:
 
 
 def intent(command: tuple, legal_actions: list[tuple]) -> tuple | None:
-    """The action a move key or a wait stands for, or None if it is not possible.
+    """The action a command stands for, or None if it is not possible now.
 
     Going towards a creature attacks it. Which one applies is read from the legal actions.
     """
-    wanted = [("wait",)] if command == ("wait",) else [("move", command[1]), ("attack", command[1])]
+    match command:
+        case ("go", name):
+            wanted = [("move", name), ("attack", name)]
+        case ("wake",):
+            wanted = [("respawn",)]
+        case _:
+            wanted = [command]
     return next((action for action in wanted if action in legal_actions), None)
 
 
 def danger(before: dict, after: dict) -> bool:
     """Whether a held key should stop repeating: something new is in sight, or it hurts."""
+    if any(e["type"] == "harm" for e in after["events"]):
+        return True  # healing in the same turn can hide it
     met = {c["id"] for c in before["creatures"]}
     return after["hp"] < before["hp"] or any(c["id"] not in met for c in after["creatures"])
 
