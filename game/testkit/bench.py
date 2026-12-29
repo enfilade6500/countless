@@ -8,19 +8,23 @@ from statistics import median
 from time import perf_counter
 
 from game.core import Game, observe
+from game.core.generate import generate
 
 from .batch import run_batch
 from .bots import WalkerBot
 
 TURNS = 3000
 ROUNDS = 5
+OTHER_WORLDS = range(1, 11)
 
 
-def recorded_log(seed: int) -> list:
-    """Actions worth timing: a walk that fights, with health topped up so it never ends."""
+def recorded_log(seed: int, world: int = 0, turns: int = TURNS) -> list:
+    """Actions worth timing: a walk that fights, with health topped up so it seldom ends."""
     game, bot = Game(seed), WalkerBot(seed)
-    for _ in range(TURNS):
-        if game.player.hp < 8:
+    if world:
+        game.debug("world", world)
+    while game.turn < turns:
+        if 0 < game.player.hp < 8:
             game.debug("hp", game.player.max_hp)
         game.step(bot(observe(game)))
     return game.log
@@ -38,7 +42,18 @@ def play(seed: int, log: list, fingerprint_every: int = 0, look: bool = False) -
             game.fingerprint()
         if look:
             observe(game)
-    return TURNS / (perf_counter() - start)
+    return game.turn / (perf_counter() - start)
+
+
+def generated(worlds) -> float:
+    """Chunks made per second. Crossing into a new chunk makes three of them."""
+    start, count = perf_counter(), 0
+    for world in worlds:
+        for cx in range(-3, 4):
+            for cy in range(-3, 4):
+                generate(9, cx, cy, world)
+                count += 1
+    return count / (perf_counter() - start)
 
 
 def chased(count: int) -> float:
@@ -83,12 +98,15 @@ def batch(bot: str, checking: bool = True) -> float:
 def main() -> None:
     print(f"{platform.python_implementation()} {platform.python_version()}, {platform.machine()}")
     log = recorded_log(9)
+    other_logs = [recorded_log(9, world, TURNS // 5) for world in OTHER_WORLDS]
     rows = [
         ("walking and fighting", lambda: play(9, log)),
         ("  with a fingerprint every 100 turns", lambda: play(9, log, 100)),
         ("  with a fingerprint every turn", lambda: play(9, log, 1)),
         ("  with the player's view every turn", lambda: play(9, log, look=True)),
         ("hunted by 20 creatures, always moving", lambda: chased(20)),
+        ("walking and fighting, 10 other worlds", lambda: median(play(9, one) for one in other_logs)),
+        ("  the slowest of them", lambda: min(play(9, one) for one in other_logs)),
         ("batch: random bot, checked every turn", lambda: batch("random")),
         ("batch: explorer bot, checked every turn", lambda: batch("explorer")),
         ("batch: explorer bot, not checked", lambda: batch("explorer", checking=False)),
@@ -99,5 +117,7 @@ def main() -> None:
         runs = [after_exploring(target) for _ in range(ROUNDS)]
         label = f"standing still, {runs[0][0]:,} chunks explored *"
         print(f"{label:<42}{median(speed for _, speed in runs):>9,.0f} turns/s")
+    for label, worlds in (("generating, home", [0]), ("generating, 10 other worlds", OTHER_WORLDS)):
+        print(f"{label:<42}{median(generated(worlds) for _ in range(ROUNDS)):>9,.0f} chunks/s")
     print("* with a fingerprint every turn")
 

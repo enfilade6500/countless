@@ -194,6 +194,20 @@ def test_regression_replay(name):
     )
 
 
+def test_the_recordings_cover_what_the_rules_can_do():
+    happened, worlds, two_turns = set(), set(), False
+    for name in RECIPES:
+        stored = read(name)
+        game = Game(stored["seed"])
+        for entry in stored["log"]:
+            before = game.turn
+            happened |= {e["type"] for e in apply(game, entry)}
+            two_turns |= game.turn == before + 2
+        worlds |= {(game.seed, number) for number in game.worlds}
+    assert happened == {"move", "attack", "notice", "death", "travel", "respawn", "harm", "mend", "debug"}
+    assert len(worlds) > 10 and two_turns
+
+
 def test_a_replay_that_goes_wrong_is_reported():
     stored = json.loads(json.dumps(record(RECIPES["debug_commands"])))
     stored["checkpoints"][2][1] = "0" * 32

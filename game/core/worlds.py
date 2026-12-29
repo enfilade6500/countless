@@ -91,6 +91,7 @@ class Nature:
     deep: int = 0
     # Lookup tables by tile code, made from the materials.
     walk: bytes = field(default=b"", repr=False)
+    slow: bytes = field(default=b"", repr=False)  # empty if nothing slows
     see: np.ndarray = field(default=None, repr=False)
     safe: np.ndarray = field(default=None, repr=False)  # walkable and harmless
 
@@ -115,6 +116,7 @@ def _finish(world: Nature) -> Nature:
         species[s.name] = replace(s, enters=bytes(_enters(s, m) for m in materials).ljust(256, b"\0"))
     return replace(
         world, species=species, walk=walk,
+        slow=bytes(m.slow for m in materials).ljust(256, b"\0") if any(m.slow for m in materials) else b"",
         see=np.frombuffer(bytes(m.see for m in materials).ljust(256, b"\0"), np.uint8),
         safe=np.frombuffer(bytes(m.walk and not m.harm for m in materials).ljust(256, b"\0"), np.uint8),
     )

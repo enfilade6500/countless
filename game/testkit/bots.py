@@ -74,7 +74,8 @@ class _Place:
     def __init__(self):
         self.cells: dict[tuple[int, int], str] = {}  # the letter of its material
         self.grounds: dict[str, dict] = {}  # letter -> its description, as `observe` gives it
-        self.used: set[tuple[int, int]] = set()  # portals gone through
+        self.portals: set[tuple[int, int]] = set()  # those it has seen
+        self.used: set[tuple[int, int]] = set()  # and those it has gone through
         self.gate: tuple[int, int] | None = None  # where it arrived, which only leads back
         self.turns = 0  # spent here
         self.rested = 0  # turns of rest, and
@@ -163,6 +164,10 @@ class ExplorerBot:
                 action = self._rest(view)
                 if action:
                     return action
+        if not self.path and self.place.harms((view["x"], view["y"])):
+            action = self._step_off(view)
+            if action:
+                return action
         return self._leave(view) or self._explore(view)
 
     # ---- learning --------------------------------------------------------
@@ -182,6 +187,9 @@ class ExplorerBot:
         elapsed = max(1, view["turn"] - self.turn)
         self.place.turns += elapsed
         for name, ground in view["materials"].items():
+            known = self.place.grounds.get(name)
+            if known and known["effect"] != ground["effect"]:
+                self.path = []  # the way may lead over ground that has just turned out to hurt
             self.place.grounds[name] = ground
 
         blows, strides = {}, {}
@@ -200,12 +208,15 @@ class ExplorerBot:
             known[1] += 1
 
     def _remember(self, view: dict) -> None:
-        cells, left = self.place.cells, view["map"]["left"]
+        place, left = self.place, view["map"]["left"]
+        cells = place.cells
         for y, row in enumerate(view["map"]["tiles"], view["map"]["top"]):
             if not row.isspace():
                 for x, letter in enumerate(row.upper(), left):
                     if letter != " ":
                         cells[x, y] = letter
+                        if place.grounds[letter]["name"] == "portal":
+                            place.portals.add((x, y))
 
     # ---- creatures -------------------------------------------------------
 
@@ -264,15 +275,23 @@ class ExplorerBot:
         """Wait to heal, on ground that mends if there is some. None where rest does nothing."""
         self._remember(view)
         place, here = self.place, (view["x"], view["y"])
-        path = self._path(view, lambda cell, letter: letter is not None and place.mends(cell), limit=20)
-        if path or place.mends(here):
-            return self._follow(view, path) if path else ("wait",)
+        if place.mends(here):
+            return ("wait",)
+        balms = {letter for letter, ground in place.grounds.items() if ground["effect"] == "mends"}
+        path = self._path(view, lambda _, letter: letter in balms, limit=20) if balms else []
+        if path:
+            return self._follow(view, path)
         if place.rested >= self.NO_HEALING and not place.healed:
             return None
-        if place.harms(here):
-            path = self._path(view, lambda cell, letter: place.walks(cell) and not place.harms(cell))
-            return self._follow(view, path)
-        return ("wait",)
+        return self._step_off(view) or ("wait",)
+
+    def _step_off(self, view: dict) -> tuple | None:
+        """Leave ground that hurts."""
+        if not self.place.harms((view["x"], view["y"])):
+            return None
+        self._remember(view)
+        place = self.place
+        return self._follow(view, self._path(view, lambda cell, _: place.walks(cell) and not place.harms(cell)))
 
     # ---- the way ---------------------------------------------------------
 
@@ -282,22 +301,15 @@ class ExplorerBot:
         if not self.ROAMS or place.turns < self.STAY or self.strolling:
             return None
 
-        portals = [letter for letter, ground in place.grounds.items() if ground["name"] == "portal"]
-
-        def fresh(cell):
-            return cell not in place.used and (cell != place.gate or place.turns >= self.GO_BACK)
-
-        def wanted(cell, letter):
-            return letter in portals and fresh(cell)
-
-        if ("enter",) in view["legal_actions"] and fresh(here):
+        spent = place.used | ({place.gate} if place.turns < self.GO_BACK else set())
+        if ("enter",) in view["legal_actions"] and here not in spent:
             return ("enter",)
-        if self.path and wanted(self.path[0], place.cells.get(self.path[0])):
+        fresh = place.portals - spent
+        if self.path and self.path[0] in fresh:
             return self._follow(view, self.path)
-        if place.turns % 10 and self.path:
+        if not fresh or place.turns % 10 and self.path:
             return None  # the search is slow, so only now and then
-        self._remember(view)
-        path = self._path(view, wanted)
+        path = self._path(view, lambda cell, _: cell in fresh)
         if not path:
             return None
         self.path = path
@@ -315,6 +327,13 @@ class ExplorerBot:
             if not self.path:
                 self.strolling = self.STROLL
                 break
+            if view["hp"] < self.RESTED * view["max_hp"] and any(map(self.place.harms, self.path)):
+                self.path = []
+                self.recovering = True  # it will hurt, so gather strength first
+                action = self._rest(view)
+                if action:
+                    return action
+                self.path = self._path(view, lambda cell, letter: letter is None)[1:]
         # Nothing left to find, or something is in the way.
         self.strolling = max(0, self.strolling - 1)
         blocking = [c for c in view["creatures"] if _steps(view, c) == 1]

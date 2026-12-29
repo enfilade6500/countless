@@ -187,14 +187,15 @@ def check_terrain(game: Game, key: Key, neighbours: set[Key]) -> list[str]:
     open_ = {(i % CHUNK, i // CHUNK) for i, tile in enumerate(chunk.tiles) if there.walk[tile]}
     if not open_:
         return [f"chunk {key} has no way through"]
-    left_over = open_ - _reached(open_)
+    connected = _reached(open_)
+    left_over = open_ - connected
     if left_over:
         x, y = min(left_over)
         problems.append(
             f"{len(left_over)} open cells of chunk {key} cannot be reached, such as ({left + x}, {top + y})"
         )
     harmless = {(x, y) for x, y in open_ if there.safe[chunk.tiles[y * CHUNK + x]]}
-    safely = _reached(harmless)
+    safely = connected if harmless == open_ else _reached(harmless)
     for x, y in _gates(there.key, *key):
         if (x, y) not in safely:
             problems.append(f"no harmless way leads from the gate at ({left + x}, {top + y}) into chunk {key}")

@@ -5,6 +5,7 @@ player explores can never change the map. Whole numbers only, so that every
 machine makes the same terrain.
 """
 
+from functools import lru_cache
 from hashlib import shake_256
 
 import numpy as np
@@ -104,13 +105,18 @@ def _field(key: int, label: str, x: int, y: int, step: int) -> np.ndarray:
     heights = np.array([
         [derive(key, label, x // step + i, y // step + j) & 255 for i in range(count)] for j in range(count)
     ])
-    at = np.arange(CHUNK)
-    cell, part = at // step, at % step
-    # An eased blend looks rounder than a straight one: 3t^2 - 2t^3, in whole numbers.
-    ease = part * part * (3 * step - 2 * part) // (step * step)
+    cell, ease = _blend(step)
     across = heights[:, cell] * (step - ease) + heights[:, cell + 1] * ease
     down = across[cell] * (step - ease)[:, None] + across[cell + 1] * ease[:, None]
     return down // (step * step)
+
+
+@lru_cache
+def _blend(step: int) -> tuple[np.ndarray, np.ndarray]:
+    """For each cell of a chunk: which height comes before it, and how much of the next is mixed in."""
+    cell, part = np.divmod(np.arange(CHUNK), step)
+    # An eased blend looks rounder than a straight one: 3t^2 - 2t^3, in whole numbers.
+    return cell, part * part * (3 * step - 2 * part) // (step * step)
 
 
 # ---- connection --------------------------------------------------------------

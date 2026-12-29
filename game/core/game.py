@@ -85,7 +85,7 @@ class Game:
                 x, y = player.x + dx, player.y + dy
                 events.append(_event("move", id=PLAYER_ID, start=(player.x, player.y), end=(x, y)))
                 self._place_player(x, y, self.turn)
-                slowed = self.nature.materials[self.tile(x, y)].slow
+                slowed = bool(self.nature.slow) and self.nature.slow[self.tile(x, y)] != 0
             case ("attack", name):
                 dx, dy = DIRECTIONS[name]
                 self._player_attacks(self.creature_at(player.x + dx, player.y + dy))
@@ -106,6 +106,7 @@ class Game:
 
     def _world_acts(self) -> None:
         """Everything but the player's own action."""
+        slow = self.nature.slow
         for creature in self._active_creatures():
             if creature.hp == 0:
                 continue  # another creature killed it before its turn came
@@ -118,9 +119,10 @@ class Game:
             done, due = (self.turn - 1) * species.speed // 2, self.turn * species.speed // 2
             for number in range(done, due):
                 # Wading costs those that walk every other action, however fast they are.
-                wading = species.movement == "walks" and self._on_slow_ground(creature)
-                if not (wading and (number + creature.id) & 1):
-                    self._creature_acts(creature, species)
+                if slow and (number + creature.id) & 1 and species.movement == "walks":
+                    if slow[self.tile(creature.x, creature.y)]:
+                        continue
+                self._creature_acts(creature, species)
         player = self.player
         if player.alive:
             self._feel_the_ground()
@@ -418,9 +420,6 @@ class Game:
         found = [c for chunk in self._active.values() for c in chunk.creatures.values()]
         found.sort(key=lambda c: c.id)
         return found
-
-    def _on_slow_ground(self, creature: Creature) -> bool:
-        return self.nature.materials[self.tile(creature.x, creature.y)].slow
 
     def _look_out(self, creature: Creature, species: Species) -> None:
         """Notice or forget the player. Once a turn whatever its speed, because memory is counted in turns."""
