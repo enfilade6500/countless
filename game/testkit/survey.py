@@ -1,4 +1,4 @@
-"""What many worlds are like, one line each, for judging the generator.
+"""What many worlds are like, two lines each, for judging the generator.
 
 This reads the full truth about a world, which no player is told. How hard a
 world is, is measured: explorers that stay in it are sent there, and the share
@@ -12,7 +12,9 @@ from pathlib import Path
 
 import numpy as np
 
+from game.core.flora import FORMS_OF_PLANTS as PLANTS
 from game.core.generate import generate
+from game.core.rules import CHUNK, START
 from game.core.state import PORTAL
 from game.core.worlds import nature
 
@@ -25,7 +27,9 @@ KEY = """\
 Law: one sees what is nearer than "sight"; turns per health point (never: no healing)
 Species: hp, damage, speed if not that of the player (x2 is twice), temper, and
   ~ swims, ^ flies, % burrows, > shoots, * drains, ! hunts by scent
-portals and creatures are per chunk; harm is the share of open ground that hurts
+Land: water, rock and trees are shares of all cells; slow and harm of those one can walk on
+Plants: & tree, : shrub, ^ thorns, ; fern, + flower, = fungus, " tall grass; what a herb does is in brackets
+portals and creatures are per chunk; ODD marks what may be a mistake of the generator
 alive: explorers alive at the end; the number after it is their median lifespan"""
 
 
@@ -35,15 +39,23 @@ class Entry:
 
     number: int
     name: str
+    climate: str
     sight: int
     regen: int
     biomes: list[str]
     species: list[str]  # those that live somewhere, in short
-    absent: list[str]  # those that live in no biome
+    absent: list[str]  # those that live nowhere
+    plants: list[str]  # in short
+    water: float  # shares of all cells
+    rock: float
+    trees: float
+    slow: float  # shares of the ground one can walk on
     portals: float  # per chunk, without the gate
     creatures: float  # per chunk
-    harm: float  # share of the ground one can walk on
+    harm: float
     nearest: int | None  # steps from the gate to the closest creature
+    room: int  # cells around the gate that connect without wading or harm
+    odd: list[str]  # what may be a mistake of the generator
     games: int = 0
     survived: int = 0
     lifespan: int = 0  # median
@@ -75,32 +87,78 @@ def survey(seed: int, numbers, games: int = 10, turns: int = 500, workers: int =
 def describe(seed: int, number: int) -> Entry:
     """What there is, read from the generator without playing."""
     world = nature(seed, number)
-    span = range(-RADIUS, RADIUS + 1)
-    portals = creatures = open_ground = harmful = 0
-    nearest = None
-    harms = np.array([m.walk and m.harm > 0 for m in world.materials])
-    walks = np.array([m.walk for m in world.materials])
-    for cx in span:
-        for cy in span:
-            tiles, spawns = generate(seed, cx, cy, number)
-            codes = np.frombuffer(tiles, np.uint8)
-            portals += int((codes == PORTAL).sum()) - ((cx, cy) == (0, 0))
-            open_ground += int(walks[codes].sum())
-            harmful += int(harms[codes].sum())
-            creatures += len(spawns)
-            for _, x, y in spawns:
-                away = max(abs(x - 16), abs(y - 16))
-                nearest = away if nearest is None else min(nearest, away)
+    span, side = range(-RADIUS, RADIUS + 1), CHUNK * (2 * RADIUS + 1)
+    tiles, spawns = np.empty((side, side), np.uint8), []
+    for i, cx in enumerate(span):
+        for j, cy in enumerate(span):
+            made, starts = generate(seed, cx, cy, number)
+            tiles[j * CHUNK : (j + 1) * CHUNK, i * CHUNK : (i + 1) * CHUNK] = np.frombuffer(
+                made, np.uint8).reshape(CHUNK, CHUNK)
+            spawns += starts
     chunks = len(span) ** 2
-    dwelling = {kind for biome in world.biomes for kind, _ in biome.dwellers}
-    return Entry(
-        number=number, name=world.name, sight=world.sight, regen=world.regen,
+    share = np.bincount(tiles.ravel(), minlength=len(world.materials)) / tiles.size
+    portals = int((tiles == PORTAL).sum()) - 1
+
+    def covers(asked) -> float:
+        return float(sum(part for part, m in zip(share, world.materials, strict=True) if asked(m)))
+
+    walkable = covers(lambda m: m.walk)
+    wading = [i for i, m in enumerate(world.materials) if not m.walk or m.harm or m.liquid]
+    gate = RADIUS * CHUNK + START[1], RADIUS * CHUNK + START[0]
+    dwelling = {kind for biome in world.biomes for kind, _ in biome.dwellers} | set(world.swimmers)
+    entry = Entry(
+        number=number, name=world.name, climate=world.climate, sight=world.sight, regen=world.regen,
         biomes=[b.name for b in world.biomes],
         species=[in_short(s) for name, s in world.species.items() if name in dwelling],
         absent=[name for name in world.species if name not in dwelling and name != "goblin"],
-        portals=round(portals / chunks, 2), creatures=round(creatures / chunks, 2),
-        harm=round(harmful / open_ground, 3), nearest=nearest,
+        plants=[_plant(m) for m in world.materials if m.form in PLANTS],
+        water=round(covers(lambda m: m.liquid), 3),
+        rock=round(covers(lambda m: not m.walk and not m.liquid and m.form not in PLANTS), 3),
+        trees=round(covers(lambda m: not m.walk and m.form in PLANTS), 3),
+        slow=round(covers(lambda m: m.walk and m.slow) / walkable, 3),
+        harm=round(covers(lambda m: m.walk and m.harm) / walkable, 3),
+        portals=round(portals / chunks, 2), creatures=round(len(spawns) / chunks, 2),
+        nearest=min((max(abs(x - START[0]), abs(y - START[1])) for _, x, y in spawns), default=None),
+        room=_room(~np.isin(tiles, wading), gate), odd=[],
     )
+    entry.odd = _oddities(entry, float(share.max()), {kind for kind, _, _ in spawns}, world.swimmers)
+    return entry
+
+
+def _oddities(entry: Entry, most: float, met: set[str], swimmers: tuple[str, ...]) -> list[str]:
+    asked = [
+        (entry.room < 200, f"only {entry.room} dry cells around the gate"),
+        (entry.water > 0.6, "nearly all water"),
+        (entry.rock > 0.6, "nearly all rock"),
+        (entry.slow > 0.6, "nearly all slow"),
+        (entry.harm > 0.25, "much harm"),
+        (most > 0.6, "monotonous"),
+        (bool(entry.absent), "homeless: " + ", ".join(entry.absent)),
+        (bool(swimmers) and not met & set(swimmers), "no swimmer nearby"),
+        (not met, "nothing lives here"),
+    ]
+    return [text for wrong, text in asked if wrong]
+
+
+def _room(open_: np.ndarray, start: tuple[int, int]) -> int:
+    """How many cells connect to that one."""
+    left = set(np.flatnonzero(open_).tolist())
+    side, stack = open_.shape[1], [start[0] * open_.shape[1] + start[1]]
+    found = 0
+    while stack:
+        here = stack.pop()
+        if here in left:
+            left.remove(here)
+            found += 1
+            column = here % side
+            stack += [here - side, here + side]
+            stack += [here - 1] * (column > 0) + [here + 1] * (column < side - 1)
+    return found
+
+
+def _plant(m) -> str:
+    does = f"({m.element})" if m.harm and m.form != "thorns" else "(mends)" if m.mend else ""
+    return m.name + m.glyph + does
 
 
 def in_short(s) -> str:
@@ -111,17 +169,25 @@ def in_short(s) -> str:
 
 
 def line(entry: Entry) -> str:
+    """The land, and below it what lives there and how the explorers fared."""
     healing = f"heals {entry.regen}" if entry.regen else "never heals"
-    parts = [
-        f"{entry.number:>4} {entry.name}: sight {entry.sight}, {healing}",
+    land = [
+        f"{entry.number:>4} {entry.name}: {entry.climate}, sight {entry.sight}, {healing}",
         " + ".join(entry.biomes),
+        f"water {entry.water:.0%}, rock {entry.rock:.0%}, trees {entry.trees:.0%}, "
+        f"slow {entry.slow:.0%}, harm {entry.harm:.0%}",
+        ", ".join(entry.plants) or "no plants",
+    ]
+    life = [
         "; ".join(entry.species) or "NOTHING LIVES HERE",
-        f"portals {entry.portals:.2f}, creatures {entry.creatures:.1f}, harm {entry.harm:.0%}",
+        f"portals {entry.portals:.2f}, creatures {entry.creatures:.1f}",
     ]
     if entry.games:
         killers = counts(by_noun([entry.killers]))
-        parts.append(f"alive {entry.survived}/{entry.games} {entry.lifespan}" + (f" ({killers})" if killers else ""))
-    return " | ".join(parts) + "".join(f"\n     FAILED: {f}" for f in entry.failures)
+        life.append(f"alive {entry.survived}/{entry.games} {entry.lifespan}" + (f" ({killers})" if killers else ""))
+    if entry.odd:
+        life.append("ODD: " + ", ".join(entry.odd))
+    return " | ".join(land) + "\n     " + " | ".join(life) + "".join(f"\n     FAILED: {f}" for f in entry.failures)
 
 
 def report(entries: list[Entry], turns: int) -> str:
@@ -141,9 +207,13 @@ def summary(entries: list[Entry], turns: int) -> str:
         f"{count} worlds. Least, lower quarter, middle, upper quarter, most:",
         f"  creatures per chunk {spread([e.creatures for e in entries])}",
         f"  portals per chunk   {spread([e.portals for e in entries])}",
-        f"  harmful ground, %   {spread([round(e.harm * 100) for e in entries])}",
+        *(f"  {label:<20}{spread([round(getattr(e, name) * 100) for e in entries])}" for label, name in
+          (("water, %", "water"), ("rock, %", "rock"), ("trees, %", "trees"),
+           ("slow ground, %", "slow"), ("harmful ground, %", "harm"))),
         f"  sight               {spread([e.sight for e in entries])}",
     ]
+    climates = Counter(e.climate for e in entries)
+    lines.append("Climates: " + ", ".join(f"{name} {n}" for name, n in climates.most_common()))
     played = [e for e in entries if e.games]
     if played:
         share = [e.survived / e.games for e in played]
@@ -156,9 +226,8 @@ def summary(entries: list[Entry], turns: int) -> str:
             n = sum(map(inside, share))
             lines.append(f"  {label:<22}{n:>4} {'#' * round(40 * n / len(played))}")
         lines.append(f"Killers: {counts(by_noun(e.killers for e in played)) or 'none'}")
-    empty = [str(e.number) for e in entries if not e.creatures]
-    if empty:
-        lines.append(f"Nothing to meet in: {', '.join(empty)}")
+    odd = [str(e.number) for e in entries if e.odd]
+    lines.append(f"Oddities: {len(odd)}" + (f", in worlds {', '.join(odd)}" if odd else ""))
     failed = [str(e.number) for e in entries if e.failures]
     lines.append(f"Failures: in worlds {', '.join(failed)}" if failed else "Failures: none")
     return "\n".join(lines)

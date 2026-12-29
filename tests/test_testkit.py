@@ -7,10 +7,12 @@ import sys
 from dataclasses import replace
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import game.core.game as core
 from game.core import Game, IllegalAction, copy, load, observe, replay
+from game.core.flora import FORMS_OF_PLANTS
 from game.core.rules import CHUNK
 from game.core.state import FLOOR, PORTAL, WALL, Creature, cell_index
 from game.core.worlds import Material, _finish, nature
@@ -20,7 +22,7 @@ from game.testkit.checker import check_terrain
 from game.testkit.cli import main
 from game.testkit.report import quartiles
 from game.testkit.scenario import BadScenario, read_file
-from game.testkit.survey import in_short, survey
+from game.testkit.survey import _oddities, _room, describe, in_short, line, survey
 
 ROOT = Path(__file__).parent.parent
 SCENARIOS = sorted((ROOT / "scenarios").glob("*.toml"))
@@ -828,10 +830,29 @@ def test_the_survey_tells_worlds_apart(tmp_path):
     for entry in entries:
         world = nature(7, entry.number)
         assert (entry.name, entry.sight, entry.regen) == (world.name, world.sight, world.regen)
-        assert entry.games == 2 and 0 <= entry.survived <= 2 and 0 <= entry.harm <= 1
+        assert entry.climate == world.climate and entry.games == 2 and 0 <= entry.survived <= 2
+        assert all(0 <= share <= 1 for share in (entry.harm, entry.slow, entry.water, entry.rock, entry.trees))
+        assert bool(entry.water) == bool(world.deep)
+        assert len(entry.plants) == sum(m.form in FORMS_OF_PLANTS for m in world.materials)
         assert len(entry.species) + len(entry.absent) == len(world.species) - 1  # goblins live at home
     assert entries == survey(7, range(1, 5), games=2, turns=60, workers=2)
     assert len({e.creatures for e in entries}) > 1
+
+
+def test_the_survey_points_out_what_looks_like_a_mistake():
+    entry = describe(7, 4)
+    assert entry.odd == [] and entry.room > 1000 and "ODD" not in line(entry)
+    bad = replace(entry, room=9, water=0.7, rock=0.7, slow=0.7, harm=0.7, absent=["dun wolf"])
+    found = _oddities(bad, 0.7, set(), ("pale eel",))
+    assert len(found) == 9 and "homeless: dun wolf" in found and "only 9 dry cells around the gate" in found
+    assert "ODD: " in line(replace(bad, odd=found))
+    assert _oddities(entry, 0.5, {"pale eel"}, ("pale eel",)) == []
+    assert "4 Mumoxath: warm, sight 15" in line(entry) and "Shale badlands" in line(entry)
+
+
+def test_the_room_around_the_gate():
+    open_ = np.array([[1, 1, 0, 1], [0, 1, 0, 1], [1, 0, 1, 1]], bool)
+    assert [_room(open_, at) for at in ((0, 0), (0, 3), (2, 0), (0, 2))] == [3, 4, 1, 0]
 
 
 def test_a_species_in_short():
@@ -847,7 +868,7 @@ def test_the_survey_on_the_command_line(tmp_path, capsys):
     assert main(["survey", *options, "--json", str(out)]) == 0
     text = capsys.readouterr().out
     assert text.startswith("Worlds 3 to 5 of seed 7, 1 explorers in each for up to 30 turns")
-    lines = [line for line in text.splitlines() if " | " in line]
+    lines = [line for line in text.splitlines() if " | " in line and not line.startswith("     ")]
     assert [line.split()[0] for line in lines] == ["3", "4", "5"]
     assert "Difficulty" in text and "Failures: none" in text
     assert [entry["number"] for entry in json.loads(out.read_text())] == [3, 4, 5]

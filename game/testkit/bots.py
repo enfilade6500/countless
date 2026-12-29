@@ -380,34 +380,35 @@ class ResidentBot(ExplorerBot):
 
 
 def _breadth_first(place: _Place, start, steps, wanted, taken, risky, limit) -> list[tuple[int, int]]:
+    """The quickest way: a step onto ground known to be slow counts twice."""
     cells = place.cells
-    # By letter, because asking `place` about every cell would be slow.
-    passable = {
-        letter: ground["walk"] and (risky or not (ground["effect"] or "").startswith("harms"))
+    # What a step costs by letter, 0 if it cannot be. Asking `place` about every cell would be slow.
+    costs = {
+        letter: 0 if not ground["walk"] or not risky and (ground["effect"] or "").startswith("harms")
+        else 2 if "slows" in (ground["effect"] or "") else 1
         for letter, ground in place.grounds.items()
     }
     came_from = {start: start}
-    queue, length = [start], {start: 0} if limit else None
-    for here in queue:  # it grows while it is read
-        if limit and length[here] == limit:
-            break
-        x, y = here
-        for dx, dy in steps:
-            there = (x + dx, y + dy)
-            if there in came_from:
-                continue
-            letter = cells.get(there)
-            if wanted(there, letter):
-                path = [there]
-                while here != start:
-                    path.append(here)
-                    here = came_from[here]
-                return path
-            if letter is not None and passable[letter] and there not in taken:
-                came_from[there] = here
-                queue.append(there)
-                if limit:
-                    length[there] = length[here] + 1
+    # Cells by how far they are: at this distance, one further, and two further.
+    now, soon, later, distance = [start], [], [], 0
+    while (now or soon or later) and (not limit or distance < limit):
+        for here in now:
+            x, y = here
+            for dx, dy in steps:
+                there = (x + dx, y + dy)
+                if there in came_from:
+                    continue
+                letter = cells.get(there)
+                if wanted(there, letter):
+                    path = [there]
+                    while here != start:
+                        path.append(here)
+                        here = came_from[here]
+                    return path
+                if letter is not None and costs[letter] and there not in taken:
+                    came_from[there] = here
+                    (soon if costs[letter] == 1 else later).append(there)
+        now, soon, later, distance = soon, later, [], distance + 1
     return []
 
 

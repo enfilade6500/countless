@@ -10,6 +10,7 @@ from hashlib import shake_256
 
 import numpy as np
 
+from .kinds import pick
 from .rng import Rng, derive
 from .rules import CHUNK, PORTAL_CHANCE, SAFE_START, START
 from .state import PORTAL
@@ -20,6 +21,7 @@ _MARGIN = 2  # cells of the neighbours that smoothing reads
 _SIDE = CHUNK + 2  # a chunk with a blocked cell all round, for flooding
 _WIDE = CHUNK + 2 * _MARGIN
 _ROOM = 16  # a piece of land with this many cells is worth a way to it
+_SPECK = 8  # an islet with fewer cells than this is none
 _CLEARING = 40**2  # how far from the gate the land is shaped for it, squared
 
 
@@ -61,14 +63,24 @@ def _terrain(world: Nature, cx: int, cy: int) -> tuple[np.ndarray, np.ndarray]:
         here = biome == i
         tiles[here] = made[here]
 
+    # What lies low is under water: how deep each cell is, below 0 for land.
+    waters = []
     if world.peaks < 256 or world.sea:
         height = _height(key, x, y) + _by_the_gate(cx, cy, _lift(key, world.sea, world.peaks))
         tiles[height > world.peaks] = world.cliff
         if world.sea:
-            _flood_land(world, tiles, height, world.sea, 5)
+            waters.append((world.sea - height, world.sea // 5, 7))
     if world.river:
         course = _course(key, x, y) + _by_the_gate(cx, cy, _bend(key, world.river))
-        _flood_land(world, tiles, np.abs(course), world.river, 3)
+        waters.append((world.river - np.abs(course), 3, 5))
+    # All banks first, so that a river's do not run on through a lake.
+    for code, reaches in ((world.shore, lambda depth, wade, bank: depth > -bank),
+                          (world.shallow, lambda depth, wade, bank: depth > 0),
+                          (world.deep, lambda depth, wade, bank: depth > wade)):
+        for water in waters:
+            tiles[reaches(*water)] = code
+    if waters:
+        _wash_away_specks(world, tiles)
     return tiles, biome
 
 
@@ -131,12 +143,19 @@ def _place_names(seed: int, number: int, cx: int, cy: int) -> list[list[str]]:
     return [[world.biomes[i].name for i in row] for row in _biomes(world, cx, cy).tolist()]
 
 
-def _flood_land(world: Nature, tiles: np.ndarray, height: np.ndarray, level: int, bank: int) -> None:
-    """Put what lies below the level under water, with a bare bank around it."""
-    edge = height < level + bank
-    tiles[edge] = world.shore
-    tiles[height < level] = world.shallow
-    tiles[height < level - max(2, level // 5)] = world.deep
+def _wash_away_specks(world: Nature, tiles: np.ndarray) -> None:
+    """Take away islets of a few cells. Those on the chunk's edge stay, as they may be part of more."""
+    wet = (tiles == world.shallow) | (tiles == world.deep)
+    if not wet.any():
+        return
+    dry, specks = _bits(~wet), 0
+    while dry:
+        islet = _flood(dry, dry & -dry)
+        dry &= ~islet
+        if islet.bit_count() < _SPECK and not islet & _RIM:
+            specks |= islet
+    if specks:
+        tiles[_mask(specks)] = world.shallow
 
 
 def _solid(key: int, biome: Biome, cx: int, cy: int) -> np.ndarray:
@@ -239,22 +258,36 @@ def _flood(open_cells: int, start: int) -> int:
         reached = spread
 
 
+_RIM = _bits(np.pad(np.zeros((CHUNK - 2, CHUNK - 2), np.uint8), 1, constant_values=1))  # the outermost cells
+
+
 def _connect(world: Nature, tiles: np.ndarray, biome: np.ndarray, cx: int, cy: int) -> None:
     """Open a harmless way from each gate to the centre, and close what cannot be reached."""
     centre = _bit(_CENTRE, _CENTRE)
     safe = _bits(world.safe[tiles])
+    reached = opened = 0
+    at_home = world.number == HOME  # its caves are left as they always were
+    formed = tiles.copy()
+
+    def clear(x: int, y: int) -> None:
+        nonlocal safe, opened
+        if not safe & _bit(x, y):
+            if world.shallow and tiles[y, x] in (world.shallow, world.deep):
+                # A ford, or a spit of land where the shallows do harm.
+                tiles[y, x] = world.shallow if world.safe[world.shallow] else world.shore
+            else:
+                tiles[y, x] = world.biomes[biome[y, x]].ground
+            safe |= _bit(x, y)
+            opened |= _bit(x, y)
 
     def open_way(column: int, row: int) -> None:
-        nonlocal safe
-        for x, y in _way_in(Rng(derive(world.key, "way", cx, cy, column, row)), column, row):
-            if not safe & _bit(x, y):
-                ford = world.shallow and tiles[y, x] == world.deep and world.safe[world.shallow]
-                tiles[y, x] = world.shallow if ford else world.biomes[biome[y, x]].ground
-                safe |= _bit(x, y)
+        way = _way_in if at_home else _wander_in
+        for x, y in way(Rng(derive(world.key, "way", cx, cy, column, row)), column, row):
+            if reached & _bit(x, y) and not at_home:
+                return  # from here on there is a way already
+            clear(x, y)
 
-    if not safe & centre:
-        tiles[_CENTRE, _CENTRE] = world.biomes[biome[_CENTRE, _CENTRE]].ground
-        safe |= centre
+    clear(_CENTRE, _CENTRE)
     reached = _flood(safe, centre)
     for gate in _gates(world.key, cx, cy):
         if not reached & _bit(*gate):
@@ -263,8 +296,10 @@ def _connect(world: Nature, tiles: np.ndarray, biome: np.ndarray, cx: int, cy: i
 
     walkable = _bits(np.frombuffer(world.walk, np.uint8)[tiles])
     lost = walkable & ~_flood(walkable, centre)
-    if lost and world.number != HOME:  # the caves of home are left as they were
+    if lost and not at_home:
         lost = _open_pockets(world, tiles, lost, open_way)
+    if opened and not at_home:
+        lost &= ~_widen(world, tiles, formed, biome, opened, cx, cy)
     if lost:
         cut_off = _mask(lost)
         if world.shallow:  # a pool stays a pool, but too deep to stand in
@@ -292,6 +327,32 @@ def _open_pockets(world: Nature, tiles: np.ndarray, lost: int, open_way) -> int:
         small &= lost
         lost &= ~small
     return small
+
+
+def _widen(world: Nature, tiles: np.ndarray, formed: np.ndarray, biome: np.ndarray, opened: int,
+           cx: int, cy: int) -> int:
+    """Make shoals, spits and clefts of the ways, so that they do not look like roads. Returns what it opened."""
+    chance = _noise(world.key, "shoal", cx, cy)
+    water = (formed == world.shallow) | (formed == world.deep) if world.shallow else np.zeros_like(biome, bool)
+    rocks = {world.cliff} | {b.solid for b in world.biomes if b.pattern != "ruins"}
+    rock = np.isin(formed, sorted(rocks)) & ~water
+    blocked = ~_bits(world.safe[tiles])
+    added = 0
+    # Shoals are broad. Spits through what harms are narrow, or they would fill the lake.
+    broad = bool(world.shallow) and world.safe[world.shallow] != 0
+    for ground, chances in ((water, (170, 120, 70) if broad else (80,)), (rock, (90,))):
+        spread = opened & _bits(ground)
+        for likely in chances:
+            around = spread << 1 | spread >> 1 | spread << _SIDE | spread >> _SIDE
+            fresh = around & _bits(ground & (chance < likely)) & blocked & ~spread
+            spread |= fresh
+            added |= fresh
+    wider = _mask(added)
+    grounds = np.array([b.ground for b in world.biomes], np.uint8)[biome]
+    if world.shallow:
+        grounds[water] = world.shallow if broad else world.shore
+    tiles[wider] = grounds[wider]
+    return added
 
 
 def _gates(key: int, cx: int, cy: int) -> list[tuple[int, int]]:
@@ -322,6 +383,28 @@ def _way_in(rng: Rng, x: int, y: int):
             x += 1 if x < _CENTRE else -1
         else:
             y += 1 if y < _CENTRE else -1
+
+
+def _wander_in(rng: Rng, x: int, y: int):
+    """The same, but straying to all sides, as water and weather would have it."""
+    dx, dy = 0, 0
+    for step in range(400):
+        yield x, y
+        if x == y == _CENTRE:
+            return
+        if rng.below(3) == 0 or not (dx or dy) or step > 200:  # otherwise it goes on as before
+            left, up = _CENTRE - x, _CENTRE - y
+            stray = step <= 200 and rng.below(5) < 2
+            if stray:
+                dx, dy = pick(rng, ((1, 0), (-1, 0), (0, 1), (0, -1)))
+            elif rng.below(abs(left) + abs(up)) < abs(left):
+                dx, dy = (1 if left > 0 else -1), 0
+            else:
+                dx, dy = 0, (1 if up > 0 else -1)
+        if not (0 < x + dx < CHUNK - 1 and 0 < y + dy < CHUNK - 1):
+            # Not along the edge, where the next chunk could not follow. Turn to the middle.
+            dx, dy = (1 if x < _CENTRE else -1, 0) if x != _CENTRE else (0, 1 if y < _CENTRE else -1)
+        x, y = x + dx, y + dy
 
 
 # ---- what is in it -----------------------------------------------------------

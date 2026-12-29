@@ -48,6 +48,8 @@ _LAST = {
     "fungus": ("cap", "puffball", "bracket", "morel"),
 }
 
+FORMS_OF_PLANTS = frozenset(_LAST)
+
 _CANOPY = {
     "frozen": ("conifer", "dead tree"), "cold": ("conifer", "conifer", "broadleaf"),
     "cool": ("broadleaf", "broadleaf", "conifer"), "warm": ("broadleaf", "broadleaf", "conifer"),
