@@ -48,8 +48,19 @@ def test_an_illegal_action_changes_nothing(action):
 
 
 def test_legal_actions_are_exactly_what_step_accepts():
-    game, _ = beside_goblin()
-    everything = [("wait",)] + [(v, d) for v in ("move", "attack") for d in DIRECTIONS]
+    living, _ = beside_goblin()  # on the gate, where it can also enter
+    off_the_gate, name = beside_goblin()
+    dx, dy = DIRECTIONS[name]
+    off_the_gate.debug("remove", 16 + dx, 16 + dy)
+    off_the_gate.step(("move", name))
+    dead, _ = beside_goblin()
+    dead.debug("die")
+    for game in (living, off_the_gate, dead):
+        assert_step_accepts_what_is_legal(game)
+
+
+def assert_step_accepts_what_is_legal(game: Game) -> None:
+    everything = [("wait",), ("enter",), ("respawn",)] + [(v, d) for v in ("move", "attack") for d in DIRECTIONS]
     accepted = []
     for action in everything:
         try:
@@ -82,20 +93,26 @@ def test_a_creature_can_be_killed():
     assert events[1]["type"] == "death" or any(e["type"] == "death" for e in events)
 
 
-def test_a_dead_player_cannot_act_but_the_world_goes_on():
+def test_a_dead_player_can_only_wake_up_but_the_world_goes_on():
     game, _ = beside_goblin()
     game.debug("hp", 1)
     for _ in range(200):
         game.step(None)
     assert not game.player.alive
-    assert game.legal_actions() == []
-    with pytest.raises(IllegalAction):
-        game.step(("wait",))
-    with pytest.raises(IllegalAction):
-        game.debug("hp", 5)
+    assert game.legal_actions() == [("respawn",)]
+    for action in (("wait",), ("enter",), ("move", "n"), ("attack", "n")):
+        with pytest.raises(IllegalAction, match="dead"):
+            game.step(action)
+    for command in (("hp", 5), ("teleport", 16, 16), ("world", 3)):
+        with pytest.raises(IllegalAction, match="dead"):
+            game.debug(*command)
     turn = game.turn
     game.step(None)
     assert game.turn == turn + 1
+    game.step(("respawn",))
+    assert game.player.alive and ("wait",) in game.legal_actions()
+    with pytest.raises(IllegalAction, match="only the dead"):
+        game.step(("respawn",))
 
 
 def test_a_goblin_chases_the_player_down():
@@ -173,7 +190,7 @@ def test_time_away_does_not_shift_the_main_random_sequence():
     ("remove", 16, 16), ("remove", 9999, 9999), ("remove", 17),
     ("tiles", 16, 16, "#"), ("tiles", 14, 16, "..##"), ("tiles", 14, 14, ""), ("tiles", 14, 14, "..x"),
     ("tiles", 60, 0, "....."), ("tiles", 0, 64, "."), ("tiles", 14, 14, 3),
-    ("reveal", 1), ("forget", 1), ("die", 1),
+    ("reveal", 1), ("forget", 1), ("die", 1), ("world",), ("world", 0), ("world", "1"), ("world", 1, 2),
 ])
 def test_an_impossible_debug_command_changes_nothing(command):
     game = Game(1)
@@ -242,7 +259,7 @@ def test_every_debug_command_replays_and_leaves_nothing_stale():
     ]
     for command in commands:
         game.fingerprint()
-        game._distances_to_player()
+        game._distances_to_player(game.nature.species["goblin"].enters)
         game.debug(*command)
         assert_valid(game)
         game.step(None)
@@ -326,7 +343,7 @@ def test_a_goblin_keeps_chasing_for_as_long_as_its_memory(monkeypatch):
     assert goblin.alert
     chases = []
     monkeypatch.setattr(game.__class__, "sees", lambda *_: False)
-    monkeypatch.setattr(game.__class__, "_chase", lambda self, c: chases.append(c.id) or True)
+    monkeypatch.setattr(game.__class__, "_chase", lambda self, c, species: chases.append(c.id) or True)
     for _ in range(12):
         game.step(None)
     assert chases.count(goblin.id) == KINDS["goblin"]["memory"]

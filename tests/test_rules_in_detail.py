@@ -15,6 +15,7 @@ from game.core.generate import _gates, generate
 from game.core.rng import Rng
 from game.core.rules import CATCH_UP_STEPS, KINDS, PLAYER_DAMAGE, PLAYER_REGEN, SAFE_START, SIGHT, START
 from game.core.state import FLOOR, WALL, cell_index
+from game.core.worlds import HOME, nature
 from game.testkit.bots import WalkerBot
 
 
@@ -115,7 +116,7 @@ def test_a_turn_never_scans_the_explored_world():
         __iter__ = keys = values = items = _refuse
 
     game, choose = Game(9), WalkerBot(9)
-    game.chunks = NoScan(game.chunks)
+    game.chunks = game.world.chunks = NoScan(game.chunks)
     for _ in range(150):
         game.step(choose(observe(game)))
         game.fingerprint()
@@ -267,11 +268,12 @@ def test_a_teleport_into_a_far_wall_changes_nothing():
 
 def test_neighbours_agree_on_their_gates_and_open_them():
     for seed in range(5):
+        key = nature(seed, HOME).key
         for cx in range(-3, 3):
             for cy in range(-3, 3):
-                west, east, north, south = _gates(seed, cx, cy)
-                assert (0, east[1]) == _gates(seed, cx + 1, cy)[0]
-                assert (south[0], 0) == _gates(seed, cx, cy + 1)[2]
+                west, east, north, south = _gates(key, cx, cy)
+                assert (0, east[1]) == _gates(key, cx + 1, cy)[0]
+                assert (south[0], 0) == _gates(key, cx, cy + 1)[2]
                 tiles = generate(seed, cx, cy)[0]
                 assert all(tiles[cell_index(*gate)] != WALL for gate in (west, east, north, south))
 

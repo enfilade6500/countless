@@ -81,7 +81,7 @@ class Nature:
     number: int
     name: str
     key: int  # every random choice about this world starts from it
-    sight: int  # how far one can see
+    sight: int  # what is nearer than this can be seen
     regen: int  # turns in which the player heals one point; 0 for never
     materials: tuple[Material, ...]
     biomes: tuple[Biome, ...]
@@ -178,7 +178,7 @@ _CLEAR_SOLIDS = ("crystal", "clear ice", "green glass", "amber")
 _TREES = ("pines", "bone trees", "giant mushrooms", "coral trees", "iron thorns", "wax trees", "weeping trees",
           "stone pillars", "ribs", "cactus")
 _GROUNDS = ("soil", "sand", "grey dust", "cracked clay", "grass", "black gravel", "snow", "tiles", "peat", "shale",
-            "ochre earth", "ash")
+            "ochre earth", "cinders")
 _BIOME_WORDS = ("Quiet", "Hollow", "Drowned", "Pale", "Burning", "Broken", "Humming", "Endless", "Crooked", "Glass",
                 "Rusted", "Silver", "Forgotten", "Blind", "Sunken", "Painted", "Thirsty", "Dreaming", "Split",
                 "Velvet", "Bitter", "Shivering")

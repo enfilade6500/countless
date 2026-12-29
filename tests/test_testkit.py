@@ -69,7 +69,8 @@ def _extra_active(g):
 
 
 BROKEN = {
-    "in a wall": (lambda g: g.chunks[0, 0].tiles.__setitem__(cell_index(3, 0), WALL), "inside a wall"),
+    "in a wall": (lambda g: g.chunks[0, 0].tiles.__setitem__(cell_index(3, 0), WALL),
+                  "is in wall, where it cannot go"),
     "wrong cell": (_move_cell, "under the wrong cell"),
     "wrong chunk": (_wrong_chunk, "stored in chunk (1, 0)"),
     "on the player": (_onto_player, "the player shares (41, 5) with goblin"),
@@ -82,7 +83,7 @@ BROKEN = {
     "number from the future": (lambda g: setattr(goblin(g), "id", g.next_id), "never given out"),
     "the player's number": (lambda g: setattr(goblin(g), "id", 0), "never given out"),
     "player in a wall": (lambda g: g.chunks[1, 0].tiles.__setitem__(cell_index(41, 5), WALL),
-                         "the player is inside a wall"),
+                         "the player is inside wall at (41, 5)"),
     "player too healthy": (lambda g: setattr(g.player, "hp", 21), "the player has 21 of 20"),
     "player below zero": (lambda g: setattr(g.player, "hp", -1), "the player has -1 of 20"),
     "near but frozen": (lambda g: setattr(g.chunks[0, 0], "frozen_at", 1), "near the player but frozen"),
@@ -117,12 +118,12 @@ def test_damage_far_away_is_left_to_the_thorough_check():
 @pytest.mark.parametrize("damage, message", [
     (lambda g: g.chunks[0, 0].seen.__setitem__(700, 1), "the fingerprint is stale"),
     (lambda g: setattr(g, "_visible", bytes(len(g._visible))), "what the player sees is stale"),
-    (lambda g: setattr(g, "_distances", [0] * len(g._distances)), "the distance map is stale"),
+    (lambda g: g._distances.update(dict.fromkeys(g._distances, [0])), "the distance map is stale"),
 ])
 def test_stale_caches_are_reported(damage, message):
     game = scene()
     game.fingerprint()
-    game._distances_to_player()
+    game._distances_to_player(game.nature.species["goblin"].enters)
     assert check(game, thorough=True) == []
     damage(game)
     assert check(game) == []
@@ -136,6 +137,7 @@ def test_a_creature_that_vanishes_is_reported_but_dying_and_freezing_are_fine():
     game.step(None)
     chunk = next(c for c in game._active.values() if c.creatures)
     lost = chunk.creatures.pop(next(iter(chunk.creatures)))
+    game._dirty.add((chunk.cx, chunk.cy))
     assert checker() == [f"goblin #{lost.id} at ({lost.x}, {lost.y}) vanished without dying"]
     # Removed by a debug command, which says so in the log.
     game = build("@g")
@@ -173,12 +175,12 @@ def test_terrain_that_cannot_be_reached_is_reported():
     chunk.tiles_grid[:3, :3] = WALL
     chunk.tiles[0] = FLOOR
     assert check_terrain(game, key, set()) == [
-        "1 floor cells of chunk (0, 0) cannot be reached, such as (0, 0)"
+        "1 open cells of chunk (0, 0) cannot be reached, such as (0, 0)"
     ]
     chunk.tiles_grid[:, -1] = WALL
     assert "no way leads from chunk (0, 0) to chunk (1, 0)" in check_terrain(game, key, everyone)
     chunk.tiles_grid[:] = WALL
-    assert check_terrain(game, key, everyone) == ["chunk (0, 0) has no floor"]
+    assert check_terrain(game, key, everyone) == ["chunk (0, 0) has no way through"]
 
 
 def test_new_chunks_are_judged_once_and_drawn_ones_never(monkeypatch):
@@ -276,7 +278,7 @@ def test_the_checker_never_scans_the_explored_world():
 
     game = explored(50)
     checker = Checker(game, thorough_every=0)
-    game.chunks = NoScan(game.chunks)
+    game.chunks = game.world.chunks = NoScan(game.chunks)
     for _ in range(20):
         assert checker() == []
         game.step(None)
@@ -402,7 +404,7 @@ def test_the_explorer_stays_out_of_reach_when_hurt_and_rests_after():
 
 
 def test_the_explorer_fights_when_cornered():
-    game = build("@g", hp=2)
+    game = build("@G", hp=2, legend={"G": {"kind": "goblin", "alert": 6}})
     assert BOTS["explorer"](1)(observe(game)) == ("attack", "e")
 
 
@@ -437,10 +439,11 @@ def broken_move(monkeypatch):
     """A core that loses track of the cell it moved a creature from, now and then."""
     original = Game._move_creature
 
-    def move(self, creature, x, y):
-        original(self, creature, x, y)
+    def move(self, creature, species, x, y):
+        original(self, creature, species, x, y)
         if self.turn == 40:
             creature.hp = 0
+            self._dirty.add((creature.x // CHUNK, creature.y // CHUNK))
 
     monkeypatch.setattr(Game, "_move_creature", move)
     yield
@@ -463,10 +466,10 @@ def test_a_failed_check_leaves_a_file_that_shows_it_again(broken_move, monkeypat
 def test_a_crash_is_recorded_and_the_batch_goes_on(monkeypatch, tmp_path, capsys):
     original = Game._creature_acts
 
-    def act(self, creature):
+    def act(self, creature, species):
         if self.seed == 2 and self.turn == 30:
             raise KeyError("lost")
-        original(self, creature)
+        original(self, creature, species)
 
     monkeypatch.setattr(Game, "_creature_acts", act)
     results = run_batch("random", games=3, turns=50, folder=tmp_path)
@@ -557,7 +560,7 @@ def test_quartiles():
 def test_the_summary():
     results = [
         Result(1, 100, True, 9, kills={"goblin": 2}, chunks=3, distance=40, seconds=0.5),
-        Result(2, 40, False, 0, "goblin", chunks=1, distance=5, seconds=0.2),
+        Result(2, 40, False, 0, 40, {"goblin": 1}, chunks=1, distance=5, seconds=0.2),
     ]
     assert summary(results, 100, 0.7) == """\
 Survived: 1 of 2 (killed by: goblin 1)
