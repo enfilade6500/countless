@@ -16,6 +16,7 @@ from .rules import (
     HIT_PERCENT,
     PLAYER_DAMAGE,
     PLAYER_HP,
+    QUIET_WAKING,
     SIGHT,
     START,
 )
@@ -95,6 +96,7 @@ class Game:
                 x, y = self._waking_place()
                 player.hp = player.max_hp
                 self._place_player(x, y, self.turn)
+                self._scatter()
                 events.append(_event("respawn", at=(x, y)))
 
         self._world_acts()
@@ -196,7 +198,7 @@ class Game:
             raise IllegalAction(f"a {creature.kind} is in the way to the {name}; attack it instead")
         if verb == "move" and not self.is_free(x, y):
             what = self.nature.materials[self.tile(x, y)].name
-            raise IllegalAction(f"{what} blocks the way {name}")
+            raise IllegalAction(f"the way {name} is blocked by {what}")
         return action
 
     # ---- debug commands ------------------------------------------------
@@ -358,6 +360,31 @@ class Game:
 
     def _waking_place(self) -> tuple[int, int] | None:
         return self._free_near(*START) or self._free_near(self.player.x, self.player.y)
+
+    def _scatter(self) -> None:
+        """Creatures lost interest while the player lay dead: they forget, and those close by went elsewhere.
+
+        Otherwise the pack that killed the player would do so again at once.
+        """
+        player = self.player
+        for creature in self._active_creatures():
+            self._set_alert(creature, 0)
+            if max(abs(creature.x - player.x), abs(creature.y - player.y)) >= QUIET_WAKING:
+                continue
+            species = self.nature.species[creature.kind]
+            chunk = self.chunks[creature.x >> _SHIFT, creature.y >> _SHIFT]
+            left, top = chunk.cx * CHUNK, chunk.cy * CHUNK
+            spots = [
+                i for i, code in enumerate(chunk.tiles)
+                if species.enters[code] and i not in chunk.creatures
+                and max(abs(left + i % CHUNK - player.x), abs(top + i // CHUNK - player.y)) >= QUIET_WAKING
+            ]
+            if spots and species.movement != "stays":
+                i = spots[self.rng.below(len(spots))]
+                del chunk.creatures[cell_index(creature.x, creature.y)]
+                creature.x, creature.y = left + i % CHUNK, top + i // CHUNK
+                chunk.creatures[i] = creature
+                self._dirty.add((chunk.cx, chunk.cy))
 
     def _free_near(self, x: int, y: int) -> tuple[int, int] | None:
         """The nearest cell of the same chunk where the player could stand, whether or not it is frozen."""
@@ -571,7 +598,7 @@ class Game:
         return distance
 
     def _move_creature(self, creature: Creature, species: Species, x: int, y: int) -> None:
-        if not self.is_free(x, y, species):
+        if species.movement == "stays" or not self.is_free(x, y, species):
             return
         self.last_events.append(
             _event(
@@ -695,7 +722,7 @@ class Game:
             creature.hp = min(species.hp, creature.hp + healed)
             if missed:
                 creature.alert = 0
-            steps = 0 if species.temper == "ambusher" else min(missed, CATCH_UP_STEPS)
+            steps = 0 if species.temper == "ambusher" or species.movement == "stays" else min(missed, CATCH_UP_STEPS)
             for _ in range(steps):
                 choice = rng.below(2 * len(_STEPS))
                 if choice >= len(_STEPS):

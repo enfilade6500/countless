@@ -7,6 +7,7 @@ CHASE_RANGE = 12  # longest path a creature follows to the player
 CATCH_UP_STEPS = 64  # most steps a creature wanders while its chunk was frozen
 
 START = (16, 16)
+QUIET_WAKING = 9  # creatures nearer than this have gone elsewhere when the player wakes up
 SAFE_START = 10  # no creature is generated this close to the start
 MAX_SPAWNS_PER_CHUNK = 3  # at home; other worlds have their own
 PORTAL_CHANCE = 4  # one chunk in this many has a portal

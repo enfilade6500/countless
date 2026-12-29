@@ -53,7 +53,7 @@ class Species:
     temper: str = "hunter"  # see _TEMPERS
     notices: int = SIGHT  # how near the player must be
     scent: bool = False  # notices without seeing
-    movement: str = "walks"  # walks, swims, flies or burrows
+    movement: str = "walks"  # walks, swims, flies, burrows or stays (rooted to its place)
     reach: int = 1  # above 1 it attacks from a distance, if it can see
     drains: bool = False  # heals by what it deals
     immune: frozenset[str] = frozenset()  # elements
@@ -201,7 +201,8 @@ _FEATURES = ("too many eyes", "a split jaw", "no eyes at all", "a lantern in its
              "a crown of spines", "wet translucent skin", "a mouth in its belly", "bells tied to its legs",
              "a human-looking face", "feathers of thin metal", "a shell carved with marks", "smoke for breath",
              "legs that bend both ways", "a second, smaller head", "slow blinking lights along its back")
-_MOVES = {"walks": "walks", "swims": "swims", "flies": "hovers", "burrows": "burrows"}
+_MOVES = {"walks": "walks", "swims": "swims", "flies": "hovers", "burrows": "burrows",
+          "stays": "is rooted to the spot"}
 
 # How a creature takes the player. `notices` is limited to its range.
 _TEMPERS = {
@@ -242,7 +243,7 @@ _FORMS = (
     _Form("spitter", (3, 10), (1, 4), (1, 2), ("hunter", "guard"), reach=(3, 6)),
     _Form("bird", (2, 6), (1, 3), (3, 4), ("timid", "calm"), "flies", group=(2, 6)),
     _Form("knight", (12, 28), (3, 7), (2, 2), ("guard", "hunter")),
-    _Form("vine", (6, 18), (2, 6), (1,), ("ambusher", "guard"), reach=(2, 3)),
+    _Form("vine", (6, 18), (2, 6), (1,), ("ambusher", "guard"), "stays", reach=(2, 3)),
     _Form("priest", (6, 14), (2, 6), (2,), ("guard", "calm", "hunter"), reach=(4, 6), group=(1, 3)),
 )
 
@@ -270,7 +271,7 @@ def _name(rng: Rng) -> str:
     starts = ("Ka", "Ul", "Ve", "Oro", "Shi", "Mu", "Ta", "Ese", "Qua", "Nim", "Bel", "Ix", "Yo", "Zha", "Hel", "Pri")
     middles = ("ra", "lo", "th", "nne", "shi", "mo", "ri", "du", "xa", "ve", "ssa", "bo")
     ends = ("n", "s", "th", "l", "ra", "mir", "x", "one", "ia", "um", "esh", "or")
-    return _pick(rng, starts) + "".join(_pick(rng, middles) for _ in range(rng.between(0, 2))) + _pick(rng, ends)
+    return _pick(rng, starts) + "".join(_pick(rng, middles) for _ in range(rng.between(1, 2))) + _pick(rng, ends)
 
 
 def _imagine(seed: int, number: int) -> Nature:
@@ -315,7 +316,9 @@ def _imagine(seed: int, number: int) -> Nature:
     biomes = []
     words = _some(rng, _BIOME_WORDS, 4)
     patterns = [p for p in _PATTERNS if deep or p[0] != "islands"]
-    for pattern, (low, high), nouns, trees in _some(rng, patterns, rng.between(2, 4)):
+    chosen = _some(rng, patterns, rng.between(2, 4))
+    natives = _some(rng, natives, len(natives))
+    for i, (pattern, (low, high), nouns, trees) in enumerate(chosen):
         colour = _colour(rng, 90, 210)
         if trees:
             solid = Material(_pick(rng, _TREES), "&", colour, walk=False, see=False)
@@ -324,11 +327,14 @@ def _imagine(seed: int, number: int) -> Nature:
         else:
             solid = Material(_pick(rng, _SOLIDS), "#", colour, walk=False, see=False)
         ground = Material(_pick(rng, _GROUNDS), ".", _colour(rng, 40, 100))
-        homes = _some(rng, natives, rng.between(1, 3))
+        # Dealt out in turn, so that every species lives somewhere, and then some live here too.
+        homes = natives[i :: len(chosen)] or natives[:1]
+        homes += _some(rng, [s for s in natives if s not in homes], rng.between(0, 1))
         dwellers = [(s.name, rng.between(1, 4)) for s in homes]
         wet = 0
         if deep:
             wet = rng.between(120, 160) if pattern == "islands" else _pick(rng, (0, 0, 60, 90, 110))
+            wet = wet or (90 if i == 0 else 0)  # a world with a liquid has it somewhere
             if wet:
                 dwellers += [(s.name, 2) for s in swimmers]
         biomes.append(Biome(
@@ -364,7 +370,7 @@ def _bestiary(rng: Rng, water: bool) -> dict[str, Species]:
         found.append(Species(
             name=f"{skin} {form.noun}", glyph=form.noun[0], colour=_colour(rng, 110, 240),
             look=f"{_with_article(_size_word(size), skin)} {skin} {form.noun} with {_pick(rng, _FEATURES)}. "
-                 f"It {_MOVES[form.movement]}{_pace_word(speed)}",
+                 f"It {_MOVES[form.movement]}{_pace_word(speed) if form.movement != 'stays' else ''}",
             hp=size, damage=(max(1, hardest // 3), hardest),
             regen=rng.between(8, 40), memory=rng.between(2, 12), speed=speed, temper=temper,
             notices=max(notices, reach), scent=scent, movement=form.movement, reach=reach,

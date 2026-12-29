@@ -772,12 +772,12 @@ def test_a_worker_that_dies_costs_only_its_own_game(tmp_path):
 
 
 def test_a_game_goes_on_after_a_death_only_if_asked(tmp_path):
-    options = {"turns": 600, "world": 14, "folder": tmp_path}
+    options = {"turns": 600, "world": 1, "folder": tmp_path}
     ended, went_on = play(Job(21, "walker", **options)), play(Job(21, "walker", waking=True, **options))
     assert not ended.alive and ended.deaths == 1 and ended.turns == ended.first_death == ended.lifespan < 600
     assert went_on.deaths > 1 and went_on.turns >= 600
     assert went_on.first_death == went_on.lifespan == ended.first_death
-    assert went_on.failure is None and ended.worlds == went_on.worlds == [14]
+    assert went_on.failure is None and ended.worlds == went_on.worlds == [1]
 
 
 def test_games_start_in_the_world_they_are_told_to(tmp_path):

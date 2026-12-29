@@ -176,6 +176,7 @@ def test_what_worlds_do_in_words():
         {"type": "attack", "id": 4, "kind": "ink spitter", "target": 0, "damage": 3, "far": True},
         {"type": "attack", "id": 4, "kind": "ink worm", "target": 5, "target_kind": "dust ox", "damage": 3},
         {"type": "death", "id": 5, "kind": "dust ox", "killer": "ink worm"},
+        {"type": "death", "id": 6, "kind": "dust ox", "killer": "something unseen"},
         {"type": "death", "id": 0, "killer": "moss"},
     ])
     assert told == [
@@ -187,6 +188,7 @@ def test_what_worlds_do_in_words():
         "The ink spitter #4 hits you from afar for 3.",
         "The ink worm #4 hits the dust ox #5 for 3.",
         "The dust ox #5 is killed by the ink worm.",
+        "The dust ox #6 is killed by something unseen.",
         "You die, killed by the moss.",
     ]
 

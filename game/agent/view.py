@@ -144,7 +144,8 @@ def describe(event: dict) -> str | None:
             if event["id"] == PLAYER_ID:
                 return f"You die, killed by the {event['killer']}."
             by = event.get("killer", "you")
-            return f"{who} dies." if by == "you" else f"{who} is killed by the {by}."
+            by = by if by.startswith("something") else f"the {by}"  # what the player could not see
+            return f"{who} dies." if by == "the you" else f"{who} is killed by {by}."
         case "notice":
             return f"{who} notices you" + (" and takes fright." if event.get("flees") else ".")
         case "harm":

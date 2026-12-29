@@ -104,7 +104,7 @@ def describe(seed: int, number: int) -> Entry:
 
 
 def in_short(s) -> str:
-    marks = {"swims": "~", "flies": "^", "burrows": "%"}.get(s.movement, "")
+    marks = {"swims": "~", "flies": "^", "burrows": "%", "stays": "_"}.get(s.movement, "")
     marks += ">" * (s.reach > 1) + "*" * s.drains + "!" * s.scent
     pace = "" if s.speed == 2 else f" x{s.speed / 2:g}"
     return f"{s.name}{marks} {s.hp}hp {s.damage[0]}-{s.damage[1]}{pace} {s.temper}"

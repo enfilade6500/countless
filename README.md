@@ -35,7 +35,7 @@ python -m game.view play --seed 7 --save saves/mine.json
 python -m game.view replay saves/run.json   # watch a run again; also takes tests/replays/*.json
 ```
 
-Move with the arrows, the numpad or `h j k l`, and diagonally with `y u b n`. Press `?` for all keys. The run is the same file the text commands use, so you can take over from an LLM, or watch it play while the window is open.
+Move with the arrows, the numpad or `h j k l`, and diagonally with `y u b n`. Enter steps into a portal, and `>` and `<` jump to the next and previous world for playtesting. Press `?` for all keys. The run is the same file the text commands use, so you can take over from an LLM, or watch it play while the window is open.
 
 ## Use it from code
 
@@ -57,6 +57,7 @@ python -m pytest
 python -m game.testkit run --bot explorer --games 100      # bots play whole games, checked every turn
 python -m game.testkit scenario scenarios/doorway.toml     # a situation drawn as text
 python -m game.testkit world --seed 7                      # the world left to itself
+python -m game.testkit survey --seed 7 --worlds 24         # what many worlds are like, and how deadly (spoilers)
 python -m game.testkit bench                               # turns per second
 ```
 

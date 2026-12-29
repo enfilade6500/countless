@@ -17,12 +17,13 @@ tests/        tests, regression replays
 
 ```
 pip install -e ".[dev]"
-python -m pytest                     all tests, a few seconds
+python -m pytest                     all tests, about half a minute
 ruff check .
 python -m tests.replays check        regression replays alone
 python -m game.testkit --help        play with nobody at the keyboard; see below
 python -m game.testkit bench         turns per second
 python -m game new --seed 7          play; see python -m game --help
+python -m game next                  jump to the next world, or prev, for playtesting
 python -m game.view                  play the same run in a window
 python -m game.view replay FILE      play back a save or a tests/replays file
 ```
@@ -45,7 +46,7 @@ python -m game.view replay FILE      play back a save or a tests/replays file
 
 ## Rules for the viewer
 
-- It holds no rules. Playing, it draws from `observe` alone and acts through `Game.step`.
+- It holds no rules. Playing, it draws from `observe` alone and acts through `Game.step`. The only `Game.debug` it uses is the playtest jump between worlds.
 - `session`, `playback` and `layout` must not import pygame. Put decisions there or in `keys`, and test them without a window.
 - Check a change to the look by painting to a file (`SDL_VIDEODRIVER=dummy`) at 640 x 480 and 1920 x 1080.
 
@@ -56,10 +57,12 @@ It works headless, has a test, and passes the regression replays. Run the benchm
 ```
 python -m game.testkit run --bot random --games 200
 python -m game.testkit run --bot explorer --games 100
+python -m game.testkit run --bot random --games 200 --world random --waking
+python -m game.testkit survey --seed 7 --worlds 24      after a change to worlds.py
 ```
 
 - **A failure** is saved one turn before it happens. `python -m game.testkit check --save FILE` shows it again, and says so once it is fixed. `python -m game view --save FILE` shows the scene.
-- **New state needs a new check** in `game/testkit/checker.py`, and an entry in `BROKEN` in `tests/test_testkit.py` to prove that it works.
+- **New state needs a new check** in `game/testkit/checker.py`, and an entry in `BROKEN` in `tests/test_testkit.py` to prove that it works. A rule about worlds also needs one in `BROKEN_ELSEWHERE`.
 - **To test one situation**, draw it: `build("#@.g#", hp=5)` from `game.testkit`, or a file like `scenarios/doorway.toml`. Do not edit the state of a game by hand, because such a run cannot be replayed.
 - **If the work guard fails**, a turn now does more work. First look for a loop over the world or a search per creature.
 - `RandomBot` and `WalkerBot` made the regression recordings, so leave them alone. Add new bots to `BOTS`.

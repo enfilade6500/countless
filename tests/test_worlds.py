@@ -8,7 +8,7 @@ import pytest
 from game.core import Game, IllegalAction, copy, load, observe, replay, save
 from game.core.game import _chunk_hash
 from game.core.generate import _gates, generate
-from game.core.rules import CHUNK, SIGHT, START
+from game.core.rules import CHUNK, QUIET_WAKING, SIGHT, START
 from game.core.state import FLOOR, PORTAL, cell_index
 from game.core.worlds import _BASE, _TEMPERS, GOBLIN, HOME, Material, Species, _finish, destination, nature
 from game.testkit import Checker, check
@@ -470,12 +470,50 @@ def test_the_dead_wake_at_the_gate_of_the_same_world_in_full_health():
     assert check(game, thorough=True) == []
 
 
+def test_what_killed_the_player_has_gone_elsewhere_on_waking():
+    game = Game(1)
+    for x, y in ((15, 15), (17, 17), (16, 17), (15, 17)):
+        if game.is_free(x, y):
+            game.debug("spawn", "goblin", x, y)
+    pack = {c.id for c in game.chunks[0, 0].creatures.values()}
+    game.step(None)
+    game.debug("die")
+    game.step(("respawn",))
+    left = {c.id: c for c in game.chunks[0, 0].creatures.values()}
+    assert len(left) > 1 and left.keys() == pack  # none is lost
+    # They may have taken a step since, but no more.
+    assert all(max(abs(c.x - 16), abs(c.y - 16)) >= QUIET_WAKING - 1 for c in left.values())
+    assert check(game, thorough=True) == []
+
+
+def test_every_species_of_a_world_lives_somewhere_and_a_liquid_lies_somewhere():
+    for number in range(1, 200):
+        world = nature(3, number)
+        homes = {name for biome in world.biomes for name, _ in biome.dwellers}
+        assert homes == world.species.keys() - {"goblin"}
+        assert bool(world.deep) == any(biome.wet for biome in world.biomes)
+
+
+def test_a_rooted_creature_strikes_but_never_moves():
+    number, vine = next((n, s) for n in range(1, 200) for s in nature(1, n).species.values() if s.movement == "stays")
+    game = Game(1)
+    game.debug("world", number)
+    x, y = next((x, y) for x in (15, 16, 17) for y in (15, 16, 17) if game.is_free(x, y, vine))
+    game.debug("spawn", vine.name, x, y)
+    hits = 0
+    for _ in range(60):
+        game.debug("hp", 20)
+        hits += sum(e["type"] == "attack" and e["target"] == 0 for e in game.step(None))
+        assert game.creature_at(x, y) is not None
+    assert hits
+
+
 def test_the_dead_wake_beside_the_gate_if_something_stands_on_it():
     game = scene("", at=(25, 25))
     game.debug("spawn", "beast", *START)
     game.debug("die")
     game.step(("respawn",))
-    assert away(game, beast(game)) <= 2 and (game.player.x, game.player.y) != (beast(game).x, beast(game).y)
+    assert away(game, beast(game)) >= QUIET_WAKING - 2  # and it has wandered off
     assert max(abs(game.player.x - 16), abs(game.player.y - 16)) == 1
 
 

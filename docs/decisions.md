@@ -40,7 +40,17 @@ The consequence is that nothing happens between frozen chunks: no migration, no 
 
 **Difficulty is rolled, not fitted.** Each world leans mild or wild at random, each species strays from that, and nothing looks at the player or the world's number.
 
-**Slow ground takes two turns.** The turn counter then goes up by two in one step.
+**Slow ground takes two turns.** The turn counter then goes up by two in one step, so turns and log entries do not match. Creatures that wade lose every other action.
+
+**Creatures notice and forget once a turn**, whatever their speed.
+
+**Fights between creatures** are told only if the player sees both. If only the victim is in sight, its killer is "something unseen".
+
+**When the player wakes, the creatures have lost interest.** They forget, and those near the gate have gone elsewhere in their chunk. Without this, a pack at the gate killed one test player 203 times.
+
+**The world's `sight` counts from the player's own cell**, so sight 3 shows two cells further. Home's 8 shows seven.
+
+**Creature numbers depend on the order of visiting.** Terrain and starting creatures do not.
 
 ## Other choices
 
@@ -78,6 +88,8 @@ Phase 3. `game/testkit/` plays the game with nobody watching. It depends on the 
 
 **Scenarios are made with logged debug commands.** So a scenario saves, replays and opens like any other run. The commands `tiles`, `remove`, `reveal`, `forget` and `die` were added for this, and `spawn` can set health and alertness. A wall is refused where the player, alive or dead, or a creature stands. A row of tiles is drawn whole or not at all.
 
+**Scenarios are drawn at home**, with goblins. Drawing them in other worlds is not possible yet.
+
 **A scenario is sealed.** A wall is drawn around the map and generated creatures nearby are removed. A map of up to 32 x 32 fits in one chunk, so no other part of the world is generated while it runs. The largest is 63 x 63; there the ordinary world lies behind the wall, and creatures in chunks far from the player freeze as usual.
 
 **The checker reads the active chunks every turn and the whole world every 100 turns.** The thorough check also compares every cached value with a game rebuilt from the state. A problem found that way may be up to 100 turns old, so the log is played again with a thorough check on every turn to find where it began. A chunk changed without being marked in `_dirty` is looked for every turn, because the next change would hide it.
@@ -92,29 +104,21 @@ Phase 3. `game/testkit/` plays the game with nobody watching. It depends on the 
 
 **The test suite guards speed by counting work, not time.** It counts the lines of Python that run in a turn, which is the same on any machine. It does not see time spent inside numpy or tcod; the benchmark does.
 
+**Surveys judge worlds.** `survey` puts explorers in a run of worlds and prints one line for each: what it is like, how many lived, and what killed the rest. It tells everything, so it is for the developer, not the player.
+
+**Batches stop at the first death**, so that lifespans can be compared. `--waking` plays on. The explorer fights only what hunts it, avoids ground it has found harmful, takes a portal after 150 turns, and leaves by the gate after dying twice in a world. The `resident` bot is the same but never leaves, which suits judging one world.
+
 ### What the bots show
 
-2,000 turns at most, goblins and combat numbers as they stand in December 2026.
+200 games each, up to 1,000 turns, starting in random worlds and playing on after death, December 2026.
 
-| Bot | Games | Survived 2,000 turns | Median lifespan | Kills per game |
-| --- | --- | --- | --- | --- |
-| explorer | 300 | 94% | 2,000 | 29.0 |
-| walker, fights whatever is next to it | 300 | 87% | 2,000 | 16.3 |
-| random | 1,000 | 26% | 896 | 1.2 |
-| idle, player left standing | 300 | 25% | 743 | 0 |
+| Bot | Never died | Turns per death | Worst killer |
+| --- | --- | --- | --- |
+| random | 62 | 328 | the ground |
+| explorer | 68 | 803 | priests, which shoot |
+| walker, fights whatever is next to it | 44 | 116 | the ground |
 
-A duel in an open room, full health, 200 games each:
-
-| Goblins at once | Walker survives | Explorer survives |
-| --- | --- | --- |
-| 1 | 100% | 100% |
-| 2 | 96% | 98% |
-| 3 | 48% | 74% |
-| 4 | 8% | 66% |
-| 6 | 0% | 13% |
-
-- **One goblin is no threat; three together are about an even fight** for a player who stands still and hits back.
-- **Running away costs almost nothing.** A goblin is as fast as the player, so one that follows strikes only when the player is cornered, while the player heals 2.5 times as fast as it does. Against four goblins the explorer survives 66% of duels, and 22% with its fleeing switched off. A faster creature, one that shoots, or slower healing while hunted would change it.
+Worlds 1 to 24 of seed 7, by the share of 8 explorers alive after 500 turns: all in 6 worlds, over two thirds in 6, over a third in 5, some in 6, none in 1. So difficulty is spread widely, as intended.
 
 ## Speed
 
@@ -122,14 +126,17 @@ Turns per second on one core of a shared cloud machine, CPython 3.13, from `pyth
 
 | Situation | Turns per second |
 | --- | --- |
-| Walking and fighting | 19,600 |
-| The same, with a fingerprint every turn | 11,500 |
-| The same, with the player's view every turn | 11,800 |
-| Hunted by 20 creatures, always moving | 11,700 |
-| A batch game: random bot, checked every turn | 5,500 |
-| A batch game: explorer bot, checked every turn | 4,100 |
-| The same, not checked | 7,700 |
-| Standing still, fingerprint every turn, 9 chunks explored | 18,900 |
-| The same, 1,089 chunks explored | 16,500 |
+| Walking and fighting, at home | 10,900 |
+| The same, in 10 other worlds | 7,100 |
+| The slowest of those | 3,000 |
+| With a fingerprint every turn, at home | 4,900 |
+| With the player's view every turn, at home | 3,500 |
+| Hunted by 20 creatures, always moving | 3,300 |
+| A batch game: random bot, checked every turn | 3,400 |
+| A batch game: explorer bot, checked every turn | 2,000 |
+| Standing still, fingerprint every turn, 9 chunks explored | 17,600 |
+| The same, 1,089 chunks explored | 14,400 |
+
+The version before worlds ran 14,400 walking and fighting and 8,800 hunted on the same machine that day. The rest went to more creatures and more thinking by each. The turn step has no single hot spot left.
 
 The proposal guessed 10,000. The player's view used to be the slowest part, at 130 microseconds. It is now built on whole arrays in about 20, with identical output.
