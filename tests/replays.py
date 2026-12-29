@@ -31,7 +31,7 @@ RECIPES = {
             200: [["hp", 5]],
         },
     },
-    # Six worlds by portal, with 22 deaths and wakings, ground that harms, mends and slows.
+    # Six worlds by portal, with deaths and wakings, and ground that harms, mends and slows.
     "portals": {"seed": 13, "bot": "explorer", "turns": 1500, "debug": {}},
     # Out and back between worlds, fighting on the way.
     "many_worlds": {

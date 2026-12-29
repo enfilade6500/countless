@@ -78,6 +78,7 @@ class _Place:
         self.used: set[tuple[int, int]] = set()  # and those it has gone through
         self.gate: tuple[int, int] | None = None  # where it arrived, which only leads back
         self.turns = 0  # spent here
+        self.deaths = 0
         self.rested = 0  # turns of rest, and
         self.healed = 0  # what they brought
 
@@ -112,6 +113,7 @@ class ExplorerBot:
     STROLL = 20  # turns it wanders before looking again for something new, which is slow
     STAY = 150  # turns in a world before it looks for a portal
     GO_BACK = 400  # turns before it settles for the one it came by
+    GIVE_UP = 2  # deaths in a world after which it leaves by the gate where it wakes
     NO_HEALING = 25  # turns of rest without effect that show there is no healing here
 
     def __init__(self, seed: int):
@@ -139,6 +141,7 @@ class ExplorerBot:
         self._learn(view)
         if not view["alive"]:
             self.path, self.recovering, self.waited = [], False, 0
+            self.place.deaths += 1
             return view["legal_actions"][0] if view["legal_actions"] else None
         action = self._decide(view)
         self.resting = action == ("wait",) and not view["creatures"]
@@ -148,6 +151,8 @@ class ExplorerBot:
         return action
 
     def _decide(self, view: dict) -> tuple:
+        if self.ROAMS and self.place.deaths >= self.GIVE_UP and ("enter",) in view["legal_actions"]:
+            return ("enter",)
         health = view["hp"] / view["max_hp"]
         if health >= self.RESTED:
             self.recovering = False

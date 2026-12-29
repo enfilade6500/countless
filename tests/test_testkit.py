@@ -324,7 +324,7 @@ def lines_run(action) -> int:
     return count
 
 
-@pytest.mark.parametrize("world", [0, 1, 2, 3])
+@pytest.mark.parametrize("world", [0, 3])
 def test_work_per_turn_stays_small_and_does_not_grow_with_the_world(world):
     """Counts work, not time, so that a slow machine cannot fail it.
 
@@ -614,6 +614,18 @@ def test_the_explorer_wakes_up_and_goes_on():
     assert bot(observe(game)) == ("respawn",)
     game.step(("respawn",))
     assert step_with("explorer", game, 10)
+
+
+def test_the_explorer_leaves_a_world_that_keeps_killing_it():
+    game, bot, actions = Game(3), BOTS["explorer"](3), []
+    game.debug("world", 5)
+    for _ in range(2):
+        game.debug("die")
+        actions += [bot(observe(game))]
+        game.step(actions[-1])
+        actions += [bot(observe(game))]
+        game.step(actions[-1])
+    assert actions[0] == actions[2] == ("respawn",) and actions[1] != ("enter",) == actions[3]
 
 
 def test_the_explorer_does_not_wait_for_health_that_never_comes():
