@@ -18,7 +18,7 @@ What was decided, and why. December 2026. Where the game is going is in `vision.
 
 ## Regions far from the player
 
-The 3 x 3 chunks around the player are active. All others are frozen: their creatures do nothing and cost nothing.
+The 5 x 5 chunks around the player are active. All others are frozen: their creatures do nothing and cost nothing.
 
 When a chunk becomes active again it catches up in one go. Creatures heal exactly as much as they would have, forget the player, and wander inside their chunk for at most 64 steps. The cost does not depend on how long the player was away, and the randomness is the chunk's own, so the main sequence is not disturbed.
 
@@ -42,7 +42,7 @@ The consequence is that nothing happens between frozen chunks: no migration, no 
 
 **Ways that connect the land look like land.** Through deep water they are shoals, through rock uneven clefts. Cut-off pieces of 16 cells or more get a way of their own, smaller ones are closed, and islets under 8 cells are washed away.
 
-**The player sees further than creatures notice.** Outdoors one sees 11 to 15 cells, while a creature notices at 10 at most. So one can choose to go round.
+**The player sees further than creatures notice.** Outdoors one sees some 50 cells, while a creature notices at 10 at most. So one can choose to go round.
 
 **Every plant is made up, within its climate.** `flora.py` gives each world at most eight, each with a form, a name, colours and a description that agree with each other. Plants gather in groves and patches.
 
@@ -62,9 +62,29 @@ The consequence is that nothing happens between frozen chunks: no migration, no 
 
 **When the player wakes, the creatures have lost interest.** They forget, and those near the gate have gone elsewhere in their chunk. Without this, a pack at the gate killed one test player 203 times.
 
-**The world's `sight` counts from the player's own cell**, so home's 8 shows seven cells further. Outdoors it is 11 to 15, less in fog and caves.
+**The world's `sight` counts from the player's own cell**, so 40 shows 39 cells further. Outdoors it is 45 to 60, less in fog and caves, and it changes with perception.
 
 **Creature numbers depend on the order of visiting.** Terrain and starting creatures do not.
+
+## Characters and things
+
+**All skills are lines in one table**, `SKILLS` in `character.py`. Each names the base stat it draws on and exercises. A skill's level is the square root of its practice, so the first levels come fast. The effort a base stat needs grows with its square and is counted across all its skills.
+
+**Understanding is one number for each thing:** twice the level in its field, plus the square root of the experience with it, adjusted by wits. At 2 one can tell what a thing is like, at 5 what it does. Having felt an effect tells it at once.
+
+**Granite is granite everywhere, a plant is not.** Experience with rocks and soils counts in every world. Plants and creatures belong to their world, even if two worlds happen to use the same name.
+
+**Studying takes a turn and runs dry.** Watching a thing teaches only so much, so knowledge comes from meeting new things. Looking stays free and teaches nothing.
+
+**An item is a piece of a material of some world**, written "world:code". It needs no record of its own: what it is like is worked out from there. How hard, heavy, keen or flammable it is will decide what crafting can do with it.
+
+**Gathering changes the land.** A felled tree or broken rock leaves the bare ground of its biome. This only ever opens ways, so the land stays connected.
+
+**A load up to the capacity costs nothing**, up to twice that slows every step, and beyond that nothing fits.
+
+**Who the player was is the first entry in the log**, so recordings need nothing else to be exact.
+
+**All that is seen is alive.** One sees up to 60 cells, so the 5 x 5 chunks around the player are active. Creatures still notice only from nearby.
 
 ## Other choices
 
