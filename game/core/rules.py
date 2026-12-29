@@ -2,7 +2,8 @@
 
 CHUNK = 32  # chunk side, in cells; must be a power of two
 ACTIVE_RADIUS = 1  # chunks around the player's chunk that act every turn
-SIGHT = 8  # how far the player sees
+SIGHT = 15  # the furthest one can see in any world; what is nearer than this
+HOME_SIGHT = 8  # the same at home, in the caves
 CHASE_RANGE = 12  # longest path a creature follows to the player
 CATCH_UP_STEPS = 64  # most steps a creature wanders while its chunk was frozen
 

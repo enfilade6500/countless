@@ -9,7 +9,7 @@ from .game import Game
 from .rng import Rng
 from .state import Chunk, Creature, Player, World, cell_index
 
-FORMAT = 2  # raise this when the layout below, or the fingerprint, changes
+FORMAT = 3  # raise this when the layout below, or the fingerprint, changes
 
 
 class BadSave(ValueError):

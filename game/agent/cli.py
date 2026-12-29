@@ -5,6 +5,7 @@ python -m game act "move n" "move e 5"  play turns; stops early if something hap
 python -m game view                     look again without playing
 python -m game next                     for playtesting: jump to the next world
 python -m game prev                     and to the previous one
+python -m game look 20 14               describe a place from afar, or look ne 5; takes no turn
 python -m game debug teleport 40 12     change the state directly
 python -m game play                     play in a loop, one action per line
 
@@ -18,7 +19,7 @@ from pathlib import Path
 from game.core import BadSave, Game, IllegalAction, OldSave, load, observe, save
 from game.core.state import PLAYER_ID
 
-from .view import describe_all, parse_action, render
+from .view import describe_all, look, parse_action, render
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -53,6 +54,10 @@ def _parser() -> argparse.ArgumentParser:
     act.add_argument("actions", nargs="+", metavar="ACTION",
                      help='such as "move ne", "attack w", wait or "move e 5"')
     act.set_defaults(run=_act)
+
+    look_at = commands.add_parser("look", parents=[shared], help="X Y | DIRECTION STEPS: describe a place from afar")
+    look_at.add_argument("words", nargs=argparse.REMAINDER, metavar="...")
+    look_at.set_defaults(run=_look)
 
     for word, by in (("next", 1), ("prev", -1)):
         jump = commands.add_parser(word, parents=[shared], help=f"jump to the {_WORDS[by]} world (playtesting)")
@@ -155,6 +160,16 @@ def _debug(args) -> int:
     return 0
 
 
+def _look(args) -> int:
+    print(look(_wide_view(load(args.save)), args.words))
+    return 0
+
+
+def _wide_view(game: Game) -> dict:
+    """Wide enough to look at places remembered from some way off."""
+    return observe(game, 129, 129)
+
+
 def _jump(args) -> int:
     game = load(args.save)
     game.debug("world", game.world.number + args.by)
@@ -175,12 +190,15 @@ def _play(args) -> int:
     print(render(observe(game)))
     while True:
         try:
-            line = input('Action (or "next", "prev" world, "quit"): ').strip()
+            line = input('Action (or "next", "prev" world, "look 20 14", "quit"): ').strip()
         except (EOFError, KeyboardInterrupt):
             break
         if line in ("quit", "q"):
             break
         try:
+            if line.split()[:1] == ["look"]:
+                print(look(_wide_view(game), line.split()[1:]))
+                continue
             if line in ("next", "prev"):
                 game.debug("world", game.world.number + (1 if line == "next" else -1))
                 told, stop = None, None

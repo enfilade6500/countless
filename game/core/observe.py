@@ -7,14 +7,17 @@ on `Game` is for tests and tools.
 import numpy as np
 
 from .game import Game
+from .generate import place_name
 from .rules import SIGHT
 from .state import PLAYER_ID
 
 UNKNOWN, KNOWN_WALL, REMEMBERED_FLOOR, VISIBLE_FLOOR = " ", "#", ",", "."
 
 
-def observe(game: Game, width: int = 33, height: int = 17) -> dict:
+def observe(game: Game, width: int | None = None, height: int | None = None) -> dict:
     """The player's view as plain data. The map is `width` x `height`, centred on the player.
+
+    Unless told otherwise it is large enough for all that is in sight.
 
     Its `rows` are glyphs to read. Its `tiles` say more: a letter for each
     material, a capital if the cell is in sight and a small one if remembered.
@@ -23,20 +26,20 @@ def observe(game: Game, width: int = 33, height: int = 17) -> dict:
     """
     p = game.player
     nature = game.nature
+    reach = 2 * nature.sight - 1
+    width, height = width or max(33, reach), height or max(17, reach)
     left, top = p.x - width // 2, p.y - height // 2
     rows, tiles, codes = _map(game, left, top, width, height)
     creatures = [
         describe_creature(game, c) for c in game._active_creatures() if game.sees(c.x, c.y)
     ]
     creatures.sort(key=lambda c: (max(abs(c["x"] - p.x), abs(c["y"] - p.y)), c["id"]))
-    here = game.tile(p.x, p.y)
-    biome = next((b.name for b in nature.biomes if b.ground == here), None)
     return {
         "turn": game.turn,
         "alive": p.alive,
         "x": p.x, "y": p.y, "hp": p.hp, "max_hp": p.max_hp,
         "world": {"number": game.world.number, "name": nature.name},
-        "place": biome or nature.materials[here].name,
+        "place": place_name(game.seed, nature.number, p.x, p.y),
         "map": {"left": left, "top": top, "rows": rows, "tiles": tiles},
         "materials": {chr(65 + code): describe_material(game, code) for code in codes},
         "creatures": creatures,
@@ -63,7 +66,27 @@ def describe_material(game: Game, code: int) -> dict:
         effect = (f"harms ({m.element})" if m.harm else "mends" if m.mend else "slows" if m.slow else "")
         if m.harm and m.slow:
             effect += ", slows"
-    return {"name": m.name, "glyph": m.glyph, "colour": m.colour, "walk": m.walk, "effect": effect}
+    return {
+        "name": m.name, "glyph": m.glyph, "colour": m.colour, "accent": m.accent, "form": m.form,
+        "walk": m.walk, "see": m.see, "look": m.look, "effect": effect,
+    }
+
+
+def examine(view: dict, x: int, y: int) -> dict:
+    """What the player can tell about one cell from where they stand. It takes no turn.
+
+    `view` comes from `observe`, so this can tell nothing that the player does not know.
+    """
+    column, row = x - view["map"]["left"], y - view["map"]["top"]
+    tiles = view["map"]["tiles"]
+    letter = tiles[row][column] if 0 <= row < len(tiles) and 0 <= column < len(tiles[0]) else " "
+    return {
+        "x": x, "y": y,
+        "known": "unknown" if letter == " " else "in sight" if letter.isupper() else "remembered",
+        "material": None if letter == " " else view["materials"][letter.upper()],
+        "creature": next((c for c in view["creatures"] if (c["x"], c["y"]) == (x, y)), None),
+        "you": (x, y) == (view["x"], view["y"]),
+    }
 
 
 def _map(game: Game, left: int, top: int, width: int, height: int) -> tuple[list[str], list[str], list[int]]:

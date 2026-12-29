@@ -41,34 +41,68 @@ def generate(seed: int, cx: int, cy: int, number: int = HOME) -> tuple[bytes, li
 
 def _terrain(world: Nature, cx: int, cy: int) -> tuple[np.ndarray, np.ndarray]:
     """Tile codes, and which biome each cell belongs to."""
-    x, y = cx * CHUNK, cy * CHUNK
-    biome = np.zeros((CHUNK, CHUNK), np.int64)
-    if len(world.biomes) > 1:
-        scores = [
-            _field(world.key, f"biome {i}", x, y, 32) * 6 + _field(world.key, f"edge {i}", x, y, 8) + b.bias * 6
-            for i, b in enumerate(world.biomes)
-        ]
-        biome = np.argmax(scores, axis=0)
-    speckle = _speckle(world.key, cx, cy)
-    wetness = _field(world.key, "wet", x, y, 16) if world.deep else None
-
+    x, y, key = cx * CHUNK, cy * CHUNK, world.key
+    biome = _biomes(world, cx, cy)
+    speckle = _speckle(key, cx, cy)
     tiles = np.zeros((CHUNK, CHUNK), np.uint8)
     for i in np.unique(biome):
         b = world.biomes[i]
-        made = np.where(_solid(world.key, b, speckle, x, y), b.solid, b.ground)
-        if b.patch:
-            grown = _field(world.key, f"patch {b.patch}", x, y, 8) < b.cover
-            made[grown & (made == b.ground)] = b.patch
-        if b.wet:
-            made[wetness < b.wet] = world.shallow
-            made[wetness < b.wet - 22] = world.deep
+        made = np.full((CHUNK, CHUNK), b.ground, np.uint8)
+        if b.mix:
+            made[_field(key, f"soil {i}", x, y, 8) * 3 + _field(key, f"soil {i}", x, y, 4) < b.mix * 4] = b.rough
+        for code, common in b.plants:
+            # Plants of a kind stand together: thick in some places, missing in others.
+            low = world.materials[code].walk
+            groves = _field(key, f"groves {code}", x, y, 8 if low else 16)
+            thick = np.minimum(common * groves**3 >> 21, 170 if low else 120)
+            made[_noise(key, f"plant {code}", cx, cy) < thick] = code
+        made[_solid(key, b, speckle, x, y)] = b.solid
         here = biome == i
         tiles[here] = made[here]
+
+    if world.peaks < 256 or world.sea:
+        height = (_field(key, "height", x, y, 32) * 5 + _field(key, "height", x, y, 16) * 2
+                  + _field(key, "height", x, y, 8)) >> 3
+        tiles[height > world.peaks] = world.cliff
+        if world.sea:
+            _flood_land(world, tiles, height, world.sea, 5)
+    if world.river:
+        course = (_field(key, "river", x, y, 32) * 3 + _field(key, "river", x, y, 16)) >> 2
+        _flood_land(world, tiles, np.abs(course - 128), world.river, 3)
     return tiles, biome
 
 
+def _biomes(world: Nature, cx: int, cy: int) -> np.ndarray:
+    if len(world.biomes) == 1:
+        return np.zeros((CHUNK, CHUNK), np.int64)
+    x, y = cx * CHUNK, cy * CHUNK
+    return np.argmax([
+        _field(world.key, f"biome {i}", x, y, 32) * 6 + _field(world.key, f"edge {i}", x, y, 8) + b.bias * 6
+        for i, b in enumerate(world.biomes)
+    ], axis=0)
+
+
+def place_name(seed: int, number: int, x: int, y: int) -> str:
+    """What the country around a cell is called."""
+    return _place_names(seed, number, x // CHUNK, y // CHUNK)[y % CHUNK][x % CHUNK]
+
+
+@lru_cache(maxsize=64)
+def _place_names(seed: int, number: int, cx: int, cy: int) -> list[list[str]]:
+    world = nature(seed, number)
+    return [[world.biomes[i].name for i in row] for row in _biomes(world, cx, cy).tolist()]
+
+
+def _flood_land(world: Nature, tiles: np.ndarray, height: np.ndarray, level: int, bank: int) -> None:
+    """Put what lies below the level under water, with a bare bank around it."""
+    edge = height < level + bank
+    tiles[edge] = world.shore
+    tiles[height < level] = world.shallow
+    tiles[height < level - max(2, level // 5)] = world.deep
+
+
 def _solid(key: int, biome: Biome, speckle: np.ndarray, x: int, y: int) -> np.ndarray:
-    """Where this biome's solid ground is, by its pattern."""
+    """Where this biome's rock or masonry is, by its pattern."""
     inner = speckle[_MARGIN:-_MARGIN, _MARGIN:-_MARGIN]
     if biome.pattern == "caves":
         wall = (speckle < biome.density).astype(np.uint8)
@@ -77,38 +111,49 @@ def _solid(key: int, biome: Biome, speckle: np.ndarray, x: int, y: int) -> np.nd
             wall = ((across[:-2] + across[1:-1] + across[2:]) >= 5).astype(np.uint8)
         return wall != 0
     if biome.pattern == "ridges":
-        return np.abs(_field(key, "ridges", x, y, 16) - 128) < biome.density // 2
-    rows, columns = np.arange(y, y + CHUNK)[:, None], np.arange(x, x + CHUNK)[None, :]
-    if biome.pattern == "ruins":  # a grid of rooms, partly fallen down
+        ridge = (_field(key, "ridges", x, y, 16) * 3 + _field(key, "ridges", x, y, 8)) >> 2
+        return np.abs(ridge - 128) < biome.density // 2
+    if biome.pattern == "ruins":  # a grid of rooms, partly fallen down, and in places gone altogether
+        rows, columns = np.arange(y, y + CHUNK)[:, None], np.arange(x, x + CHUNK)[None, :]
         lines = (rows % 9 == 0) | (columns % 11 == 0)
-        return lines & (inner < biome.density)
-    if biome.pattern == "pillars":
-        return (rows % 4 == 0) & (columns % 4 == 0) & (inner < biome.density)
-    return inner < biome.density  # scatter, open, islands
+        return lines & (inner < biome.density) & (_field(key, "fallen", x, y, 16) > 96)
+    # Boulders, alone or in small groups.
+    return (inner < biome.density) | (_field(key, "boulders", x, y, 4) > 255 - biome.density * 3)
+
+
+@lru_cache(maxsize=64)
+def _noise(key: int, label: str, cx: int, cy: int) -> np.ndarray:
+    raw = shake_256(repr((key, label, cx, cy)).encode()).digest(CHUNK * CHUNK)
+    return np.frombuffer(raw, np.uint8).reshape(CHUNK, CHUNK)
 
 
 def _speckle(key: int, cx: int, cy: int) -> np.ndarray:
     """A random number from 0 to 255 for each cell of the chunk and a margin around it."""
-
-    def block(x: int, y: int) -> np.ndarray:
-        raw = shake_256(repr((key, "speckle", x, y)).encode()).digest(CHUNK * CHUNK)
-        return np.frombuffer(raw, np.uint8).reshape(CHUNK, CHUNK)
-
-    around = np.block([[block(cx + i, cy + j) for i in (-1, 0, 1)] for j in (-1, 0, 1)])
+    around = np.block([[_noise(key, "speckle", cx + i, cy + j) for i in (-1, 0, 1)] for j in (-1, 0, 1)])
     start = CHUNK - _MARGIN
     return around[start : start + _WIDE, start : start + _WIDE]
 
 
 def _field(key: int, label: str, x: int, y: int, step: int) -> np.ndarray:
     """Smooth hills from 0 to 255: random heights every `step` cells, blended in between."""
-    count = CHUNK // step + 1
-    heights = np.array([
-        [derive(key, label, x // step + i, y // step + j) & 255 for i in range(count)] for j in range(count)
-    ])
+    count, cx, cy = CHUNK // step, x // CHUNK, y // CHUNK
+    # Each chunk owns the heights in it. The last row and column belong to the next ones.
+    heights = np.empty((count + 1, count + 1), np.int64)
+    heights[:count, :count] = _heights(key, label, step, cx, cy)
+    heights[:count, count] = _heights(key, label, step, cx + 1, cy)[:, 0]
+    heights[count, :count] = _heights(key, label, step, cx, cy + 1)[0]
+    heights[count, count] = _heights(key, label, step, cx + 1, cy + 1)[0, 0]
     cell, ease = _blend(step)
     across = heights[:, cell] * (step - ease) + heights[:, cell + 1] * ease
     down = across[cell] * (step - ease)[:, None] + across[cell + 1] * ease[:, None]
     return down // (step * step)
+
+
+@lru_cache(maxsize=1024)
+def _heights(key: int, label: str, step: int, cx: int, cy: int) -> np.ndarray:
+    count = CHUNK // step
+    raw = shake_256(repr((key, label, step, cx, cy)).encode()).digest(count * count)
+    return np.frombuffer(raw, np.uint8).reshape(count, count)
 
 
 @lru_cache
@@ -164,13 +209,14 @@ def _connect(world: Nature, tiles: np.ndarray, biome: np.ndarray, cx: int, cy: i
         if not reached & _bit(*gate):
             for x, y in _way_in(Rng(derive(world.key, "way", cx, cy, *gate)), *gate):
                 if not safe & _bit(x, y):
-                    tiles[y, x] = grounds[biome[y, x]]
+                    ford = world.shallow and tiles[y, x] == world.deep and world.safe[world.shallow]
+                    tiles[y, x] = world.shallow if ford else grounds[biome[y, x]]
                     safe |= _bit(x, y)
             reached = _flood(safe, centre)
     walkable = np.frombuffer(world.walk, np.uint8)[tiles] != 0
     lost = walkable & ~_mask(_flood(_bits(walkable), centre))
     if lost.any():
-        tiles[lost] = np.array([b.solid for b in world.biomes], np.uint8)[biome[lost]]
+        tiles[lost] = np.array([b.fill or b.solid for b in world.biomes], np.uint8)[biome[lost]]
 
 
 def _gates(key: int, cx: int, cy: int) -> list[tuple[int, int]]:
@@ -236,6 +282,8 @@ def _spawns(world: Nature, cx: int, cy: int, tiles: np.ndarray, biome: np.ndarra
     for _ in range(rng.below(world.crowding + 1)):
         column, row = rng.below(CHUNK), rng.below(CHUNK)
         dwellers = world.biomes[biome[row, column]].dwellers
+        if world.swimmers and codes[row * CHUNK + column] in (world.shallow, world.deep):
+            dwellers = tuple((name, 1) for name in world.swimmers)
         roll = rng.below(sum(weight for _, weight in dwellers))
         for kind, weight in dwellers:  # noqa: B007 (kind is used after the loop)
             roll -= weight

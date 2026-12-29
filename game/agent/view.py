@@ -1,6 +1,7 @@
 """Turns an observation into text. It never touches the game, so it cannot leak hidden state."""
 
 from game.core.game import IllegalAction
+from game.core.observe import examine
 from game.core.state import DIRECTIONS, PLAYER_ID
 
 
@@ -63,6 +64,35 @@ def _materials(seen: dict) -> dict[str, str]:
             effect = {None: "", "": " (harmless)"}.get(m["effect"], f", which {m['effect']}")
             names.setdefault(m["glyph"], []).append(m["name"] + ("" if m["glyph"] == ">" else effect))
     return legend | {glyph: " or ".join(dict.fromkeys(words)) for glyph, words in names.items()}
+
+
+def describe_cell(found: dict) -> str:
+    """What `examine` found, in a few sentences."""
+    if found["known"] == "unknown":
+        return "You have not seen that place."
+    m = found["material"]
+    text = m["look"] if m["look"].startswith(m["name"]) or not m["look"] else f"{m['name']}: {m['look']}"
+    lines = [_sentence(text or m["name"])]
+    if not m["walk"]:
+        lines.append("It is in the way." if not m["see"] else "It is in the way, but one can see past it.")
+    elif not m["see"]:
+        lines.append("One can walk into it, but not see through it.")
+    if m["effect"]:
+        lines.append(f"You know that it {m['effect']}.")
+    if found["you"]:
+        lines.insert(0, "You are standing here.")
+    if found["creature"]:
+        c = found["creature"]
+        mood = {"hunting": "It is hunting you.", "fleeing": "It is afraid of you."}
+        lines.insert(0, f"{_sentence(c['look'])} HP {c['hp']}/{c['max_hp']}. "
+                        f"{mood.get(c['mood'], 'It has not noticed you.')}")
+    if found["known"] == "remembered":
+        lines.append("You remember this; it is out of sight now.")
+    return " ".join(lines)
+
+
+def _sentence(text: str) -> str:
+    return text[0].upper() + text[1:].rstrip(".") + "."
 
 
 def _ruler(left: int, width: int, margin: int) -> str:
@@ -177,6 +207,23 @@ def parse_action(text: str) -> tuple[tuple, int]:
         f'"respawn" when dead, each in quotes, '
         f'with a repeat count if you like ("move e 5"). DIR is one of {" ".join(DIRECTIONS)}'
     )
+
+
+def look(seen: dict, words: list[str]) -> str:
+    """Answer "look X Y" or "look DIRECTION STEPS" with a description of that cell."""
+    try:
+        if len(words) != 2:
+            raise ValueError
+        if name := _direction(words[0].lower()):
+            dx, dy = DIRECTIONS[name]
+            x, y = seen["x"] + dx * int(words[1]), seen["y"] + dy * int(words[1])
+        else:
+            x, y = int(words[0]), int(words[1])
+    except ValueError:
+        raise IllegalAction('to look at a place, give its position ("look 20 14") or a direction and '
+                            'a number of steps ("look ne 5")') from None
+    where = offset(x - seen["x"], y - seen["y"])
+    return f"x={x} y={y} ({where}): {describe_cell(examine(seen, x, y))}"
 
 
 def _is_count(word: str) -> bool:
