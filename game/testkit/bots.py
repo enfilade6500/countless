@@ -100,7 +100,8 @@ class ExplorerBot:
 
     It leaves alone what leaves it alone, unless that stands in its way. How
     dangerous a kind is, it learns from the wounds. Ground that hurt once is
-    crossed only when there is no other way. After a while it takes a portal.
+    crossed only when there is no other way. A hunter that never comes nearer, such
+    as one with roots, is given a wide berth instead of being run from. After a while it takes a portal.
     """
 
     ROAMS = True
@@ -110,6 +111,7 @@ class ExplorerBot:
     MARGIN = 1.5  # it wants to come out of a fight with some health left
     TIRED, RESTED = 0.5, 0.9  # rests below the first share of its health until it has the second
     PATIENCE = 5  # turns it waits for a hunter in sight to come to it
+    ROOTED = 6  # turns after which a hunter that has not moved is taken to be unable to
     STROLL = 20  # turns it wanders before looking again for something new, which is slow
     STAY = 150  # turns in a world before it looks for a portal
     GO_BACK = 400  # turns before it settles for the one it came by
@@ -129,6 +131,8 @@ class ExplorerBot:
         self.wounds: dict[str, list[int]] = {}  # kind -> damage dealt, turns in which it attacked
         self.fast: set[str] = set()  # kinds that no one can outrun
         self.shoots: set[str] = set()  # kinds that attack from afar
+        self.reaches: dict[str, int] = {}  # kind -> the furthest it has struck from
+        self.stood: dict[int, tuple[tuple[int, int], int]] = {}  # creature -> its cell, turns seen on it
         self.path: list[tuple[int, int]] = []  # cells still to walk, the next one last
         self.turn = 0
         self.hp = 0
@@ -156,7 +160,7 @@ class ExplorerBot:
         health = view["hp"] / view["max_hp"]
         if health >= self.RESTED:
             self.recovering = False
-        foes = [c for c in view["creatures"] if c["mood"] == "hunting"]
+        foes = [c for c in view["creatures"] if c["mood"] == "hunting" and not self._harmless_there(view, c)]
         if foes:
             action = self._meet(view, foes)
             if action:
@@ -197,12 +201,21 @@ class ExplorerBot:
                 self.path = []  # the way may lead over ground that has just turned out to hurt
             self.place.grounds[name] = ground
 
+        where = {c["id"]: (c["x"], c["y"]) for c in view["creatures"]}
+        for number, cell in where.items():
+            before, turns = self.stood.get(number, (cell, 0))
+            self.stood[number] = cell, turns + 1 if before == cell else 0
+
         blows, strides = {}, {}
         for event in view["events"]:
             if event["type"] == "attack" and event["target"] == PLAYER_ID:
                 blows[event["kind"]] = blows.get(event["kind"], 0) + event["damage"]
                 if event["far"]:
                     self.shoots.add(event["kind"])
+                if event["id"] in where:
+                    (x, y), at = where[event["id"]], event["at"]
+                    away = max(abs(x - at[0]), abs(y - at[1]))
+                    self.reaches[event["kind"]] = max(away, self.reaches.get(event["kind"], 1))
             elif event["type"] == "move" and event["id"] != PLAYER_ID:
                 strides[event["id"]] = strides.get(event["id"], 0) + 1
                 if strides[event["id"]] > elapsed:
@@ -224,6 +237,11 @@ class ExplorerBot:
                             place.portals.add((x, y))
 
     # ---- creatures -------------------------------------------------------
+
+    def _harmless_there(self, view: dict, creature: dict) -> bool:
+        """Whether it seems unable to come, and the player is out of its reach."""
+        rooted = self.stood[creature["id"]][1] >= self.ROOTED
+        return rooted and _steps(view, creature) > self.reaches.get(creature["kind"], 1)
 
     def _cost(self, foes: list[dict]) -> float:
         """The health it expects to lose if it fights these to the end, the quickest to kill first."""
@@ -366,9 +384,15 @@ class ExplorerBot:
         place = self.place
         taken = {(c["x"], c["y"]) for c in view["creatures"] if not wanted((c["x"], c["y"]), "")}
         start = view["x"], view["y"]
+        near = set()  # what the rooted can strike
+        for c in view["creatures"]:
+            if c["mood"] == "hunting" and self._harmless_there(view, c):
+                span = range(-self.reaches.get(c["kind"], 1), self.reaches.get(c["kind"], 1) + 1)
+                near |= {(c["x"] + dx, c["y"] + dy) for dx in span for dy in span}
+        danger = near or any(g["effect"] and g["effect"].startswith("harms") for g in place.grounds.values())
         for risky in (False, True):
-            path = _breadth_first(place, start, self.steps, wanted, taken, risky, limit)
-            if path or not any(g["effect"] and g["effect"].startswith("harms") for g in place.grounds.values()):
+            path = _breadth_first(place, start, self.steps, wanted, taken if risky else taken | near, risky, limit)
+            if path or not danger:
                 return path
         return []
 
@@ -380,34 +404,35 @@ class ResidentBot(ExplorerBot):
 
 
 def _breadth_first(place: _Place, start, steps, wanted, taken, risky, limit) -> list[tuple[int, int]]:
+    """The quickest way: a step onto ground known to be slow counts twice."""
     cells = place.cells
-    # By letter, because asking `place` about every cell would be slow.
-    passable = {
-        letter: ground["walk"] and (risky or not (ground["effect"] or "").startswith("harms"))
+    # What a step costs by letter, 0 if it cannot be. Asking `place` about every cell would be slow.
+    costs = {
+        letter: 0 if not ground["walk"] or not risky and (ground["effect"] or "").startswith("harms")
+        else 2 if "slows" in (ground["effect"] or "") else 1
         for letter, ground in place.grounds.items()
     }
     came_from = {start: start}
-    queue, length = [start], {start: 0} if limit else None
-    for here in queue:  # it grows while it is read
-        if limit and length[here] == limit:
-            break
-        x, y = here
-        for dx, dy in steps:
-            there = (x + dx, y + dy)
-            if there in came_from:
-                continue
-            letter = cells.get(there)
-            if wanted(there, letter):
-                path = [there]
-                while here != start:
-                    path.append(here)
-                    here = came_from[here]
-                return path
-            if letter is not None and passable[letter] and there not in taken:
-                came_from[there] = here
-                queue.append(there)
-                if limit:
-                    length[there] = length[here] + 1
+    # Cells by how far they are: at this distance, one further, and two further.
+    now, soon, later, distance = [start], [], [], 0
+    while (now or soon or later) and (not limit or distance < limit):
+        for here in now:
+            x, y = here
+            for dx, dy in steps:
+                there = (x + dx, y + dy)
+                if there in came_from:
+                    continue
+                letter = cells.get(there)
+                if wanted(there, letter):
+                    path = [there]
+                    while here != start:
+                        path.append(here)
+                        here = came_from[here]
+                    return path
+                if letter is not None and costs[letter] and there not in taken:
+                    came_from[there] = here
+                    (soon if costs[letter] == 1 else later).append(there)
+        now, soon, later, distance = soon, later, [], distance + 1
     return []
 
 

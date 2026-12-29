@@ -72,8 +72,9 @@ def some(rng: Rng, options, count: int) -> list:
 
 
 def vary(rng: Rng, colour: Colour, by: int = 10) -> Colour:
-    """Nearly the same colour."""
-    return tuple(min(255, max(0, c + rng.between(-by, by))) for c in colour)
+    """Nearly the same colour: a little lighter or darker, and of almost the same hue."""
+    light = rng.between(-by, by)
+    return tuple(min(255, max(0, c + light + rng.between(-3, 3))) for c in colour)
 
 
 def article(words: str) -> str:

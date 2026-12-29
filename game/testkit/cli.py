@@ -67,7 +67,7 @@ def _parser() -> argparse.ArgumentParser:
                      help="play on after a death; normally the first death ends a game")
     run.set_defaults(run=_run)
 
-    surveying = commands.add_parser("survey", help="one line for each of many worlds; reveals everything")
+    surveying = commands.add_parser("survey", help="two lines for each of many worlds; reveals everything")
     surveying.add_argument("--seed", type=int, default=1, help="the run whose worlds they are (default 1)")
     surveying.add_argument("--first", type=int, default=1, help="number of the first world (default 1)")
     surveying.add_argument("--worlds", type=_count, default=30, help="how many (default 30)")

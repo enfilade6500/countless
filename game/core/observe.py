@@ -8,10 +8,7 @@ import numpy as np
 
 from .game import Game
 from .generate import place_name
-from .rules import SIGHT
 from .state import PLAYER_ID
-
-UNKNOWN, KNOWN_WALL, REMEMBERED_FLOOR, VISIBLE_FLOOR = " ", "#", ",", "."
 
 
 def observe(game: Game, width: int | None = None, height: int | None = None) -> dict:
@@ -91,32 +88,30 @@ def examine(view: dict, x: int, y: int) -> dict:
 
 def _map(game: Game, left: int, top: int, width: int, height: int) -> tuple[list[str], list[str], list[int]]:
     """Glyphs, material letters, and the codes that occur. On whole arrays, because bots ask every turn."""
-    codes = game.window("tiles", left, top, width, height)
-    known = game.window("seen", left, top, width, height) != 0
-    # What is in sight is a square around the player; copy the part inside the window.
-    side = 2 * SIGHT + 1
-    visible = np.frombuffer(game._visible, np.uint8).reshape(side, side)
-    dx, dy = game.player.x - SIGHT - left, game.player.y - SIGHT - top
+    cells = game.window("tiles", left, top, width, height)
+    # What is in sight is a square around the player; mark the part inside the window.
+    visible = game.in_sight()
+    side = len(visible)
+    dx, dy = game.player.x - side // 2 - left, game.player.y - side // 2 - top
     x, y = max(dx, 0), max(dy, 0)
-    lit = np.zeros((height, width), bool)
-    lit[y : dy + side, x : dx + side] = visible[y - dy : height - dy, x - dx : width - dx] != 0
+    cells[y : dy + side, x : dx + side] += visible[y - dy : height - dy, x - dx : width - dx] * _LIT
+    cells[game.window("seen", left, top, width, height) == 0] = _DARK
+    found = np.flatnonzero(np.bincount(cells.ravel())).tolist()
+    raw = cells.tobytes()
 
-    look = np.frombuffer(_glyphs(game.nature.materials), np.uint8)
-    glyphs = look[codes]
-    glyphs[(glyphs == ord(VISIBLE_FLOOR)) & ~lit] = ord(REMEMBERED_FLOOR)
-    glyphs[~known] = ord(UNKNOWN)
-    letters = np.where(lit, codes + 65, codes + 97).astype(np.uint8)
-    letters[~known] = ord(UNKNOWN)
-
-    def rows(array: np.ndarray) -> list[str]:
-        text = array.tobytes().decode("ascii")
+    def rows(table: bytes) -> list[str]:
+        text = raw.translate(table).decode("ascii")
         return [text[i : i + width] for i in range(0, width * height, width)]
 
-    return rows(glyphs), rows(letters), sorted(set(codes[known].tolist()))
+    codes = sorted({cell % _LIT for cell in found if cell != _DARK})
+    glyphs = game.nature.glyphs
+    # Ground is drawn as a dot in sight, and as a comma from memory.
+    return rows((glyphs.replace(b".", b",") + glyphs + b" ").ljust(256)), rows(_LETTERS), codes
 
 
-def _glyphs(materials: tuple) -> bytes:
-    return "".join(m.glyph for m in materials).encode("ascii").ljust(256)
+# A cell is drawn from its tile code, plus this if it is in sight, or as this if it is not known.
+_LIT, _DARK = 32, 64
+_LETTERS = (bytes(range(97, 129)) + bytes(range(65, 97)) + b" ").ljust(256)
 
 
 def _witnessed(game: Game, event: dict) -> dict:

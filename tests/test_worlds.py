@@ -6,11 +6,13 @@ from dataclasses import replace
 import pytest
 
 from game.core import Game, IllegalAction, copy, load, observe, replay, save
+from game.core.fauna import TEMPERS
 from game.core.game import _chunk_hash
 from game.core.generate import _gates, generate
+from game.core.lands import CLIMATES
 from game.core.rules import CHUNK, QUIET_WAKING, SIGHT, START
 from game.core.state import FLOOR, PORTAL, cell_index
-from game.core.worlds import _BASE, _TEMPERS, GOBLIN, HOME, Material, Species, _finish, destination, nature
+from game.core.worlds import _BASE, GOBLIN, HOME, Material, Species, _finish, destination, nature
 from game.testkit import Checker, check
 from game.testkit.bots import RandomBot
 
@@ -232,8 +234,12 @@ def test_a_nature_is_a_pure_function_of_seed_and_number():
 def test_worlds_differ_from_each_other():
     worlds = [nature(3, number) for number in range(1, 101)]
     assert len({w.name for w in worlds}) > 80
-    assert {w.sight for w in worlds} == {3, 4, 5, 6, 7, 8} and {0, 3, 20} <= {w.regen for w in worlds}
-    assert {s.temper for w in worlds for s in w.species.values()} == set(_TEMPERS)
+    assert {w.climate for w in worlds} == set(CLIMATES) and {w.regen for w in worlds} == {5, 8, 12, 16}
+    under = {w.sight for w in worlds if w.climate == "underground"}
+    outside = {w.sight for w in worlds if w.climate != "underground"}
+    assert under == {5, 6, 7, 8} and {11, 12, 13, 14, 15} < outside  # and in some there is fog
+    assert min(outside) < 8 and sum(w.sight > 10 for w in worlds) > 60
+    assert {s.temper for w in worlds for s in w.species.values()} == set(TEMPERS)
     assert {s.speed for w in worlds for s in w.species.values()} == {1, 2, 3, 4}
 
 
@@ -257,8 +263,8 @@ def test_what_is_generated_stays_within_its_limits():
             assert acts.setdefault(m.name, replace(m, colour=(0, 0, 0))) == replace(m, colour=(0, 0, 0)), m.name
         for s in world.species.values():
             assert s.hp > 0 and 0 < s.damage[0] <= s.damage[1] and 1 <= s.speed <= 4 and s.regen > 0
-            assert s.reach <= s.notices <= 12 and s.temper in _TEMPERS and s.prey <= world.species.keys()
-        assert 3 <= world.sight <= SIGHT
+            assert s.reach <= s.notices <= 12 and s.temper in TEMPERS and s.prey <= world.species.keys()
+        assert 5 <= world.sight <= SIGHT
         for biome in world.biomes:
             ground, solid = world.materials[biome.ground], world.materials[biome.solid]
             assert ground.walk and not ground.harm and not solid.walk
@@ -427,15 +433,36 @@ def test_what_is_learned_belongs_to_one_world():
 # ---- laws ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("sight", [3, 5, 8])
+@pytest.mark.parametrize("sight", [3, 5, 8, SIGHT])
 def test_a_world_has_its_own_sight_and_creatures_share_it(sight):
     game = scene("", sight=sight)  # what is nearer than that is in sight
     assert game.sees(16 + sight - 1, 16) and not game.sees(16 + sight, 16)
     for distance in (sight - 1, sight):
-        game = scene("", sight=sight, at=(8, 16))
+        game = scene("", replace(BEAST, notices=SIGHT), sight=sight, at=(8, 16))
         game.debug("spawn", "beast", 8 + distance, 16)
         noticed = any(e["type"] == "notice" for e in game.step(("wait",)))
         assert noticed == (distance < sight)
+
+
+def test_a_creature_in_plain_view_may_be_too_far_off_to_notice():
+    game = scene("", replace(BEAST, notices=6, temper="ambusher"), at=(5, 16))
+    game.debug("spawn", "beast", 5 + 8, 16)
+    assert observe(game)["creatures"] and "notice" not in kinds_of(game.step(("wait",)))
+    # But once roused it follows the player with its eyes, as far as they reach.
+    beast(game).alert = 2
+    game.debug("teleport", 1, 16)
+    game.step(None)
+    assert beast(game).alert == BEAST.memory + 1
+
+
+def test_a_roused_creature_smells_no_further_than_before():
+    walled = "\n".join(["#############", "#...........#", "#############"])
+    for distance, noticed in ((7, True), (8, False)):
+        game = scene(walled, replace(BEAST, scent=True, notices=7, speed=1), at=(9, 11))
+        game.debug("spawn", "beast", 9 + distance, 11, 50, 3)
+        assert not game.sees(9 + distance, 11)
+        game.step(("wait",))
+        assert (beast(game).alert > 3) == noticed
 
 
 @pytest.mark.parametrize("regen, healed", [(0, 0), (3, 4), (12, 1)])
@@ -486,12 +513,17 @@ def test_what_killed_the_player_has_gone_elsewhere_on_waking():
     assert check(game, thorough=True) == []
 
 
-def test_every_species_of_a_world_lives_somewhere_and_a_liquid_lies_somewhere():
+def test_every_species_of_a_world_has_a_home_and_swimmers_have_water():
     for number in range(1, 200):
         world = nature(3, number)
         homes = {name for biome in world.biomes for name, _ in biome.dwellers}
-        assert homes == world.species.keys() - {"goblin"}
-        assert bool(world.deep) == any(biome.wet for biome in world.biomes)
+        swimmers = {name for name, s in world.species.items() if s.movement == "swims"}
+        assert swimmers == set(world.swimmers) and not homes & swimmers
+        assert homes | swimmers == world.species.keys() - {"goblin"}
+        assert not swimmers or world.deep
+        # A liquid belongs to low land or to rivers, so where it has a name it also lies somewhere.
+        assert bool(world.deep) == bool(world.shallow) == bool(world.shore) == bool(world.sea or world.river)
+        assert [m.liquid for m in world.materials].count(True) == (2 if world.deep else 0)
 
 
 def test_a_rooted_creature_strikes_but_never_moves():
@@ -701,7 +733,7 @@ def test_the_player_is_told_nothing_of_an_attacker_out_of_sight():
         #####.
         p#....
         b#....
-    """, hunter, replace(PREY, temper="ambusher", notices=1), at=(9, 6))
+    """, hunter, replace(PREY, temper="ambusher", notices=1), at=(9, 6), sight=8)
     prey, hidden = beast(game, "prey"), beast(game)
     spot = next((x, y) for x in range(5, 25) for y in range(3, 25)
                 if game.is_free(x, y) and _sees_only(game, (x, y), (prey.x, prey.y), (hidden.x, hidden.y)))
@@ -798,10 +830,11 @@ def test_a_view_tells_nothing_about_the_nature_of_a_world():
         shown = {k: v for k, v in observe(game).items() if k not in ("map", "materials")}
         assert not words(shown) & {
             "temper", "prey", "immune", "speed", "notices", "scent", "reach", "drains", "damage", "memory", "regen",
-            "sight", "harm", "slow", "mend", "element", "species", "came_from", *_TEMPERS,
+            "sight", "harm", "slow", "mend", "element", "species", "came_from", *TEMPERS,
         }
         for ground in observe(game)["materials"].values():
-            assert set(ground) == {"name", "glyph", "colour", "walk", "effect"} and ground["effect"] is None
+            assert set(ground) == {"name", "glyph", "colour", "accent", "form", "walk", "see", "look", "effect"}
+            assert ground["effect"] is None
 
 
 def test_what_is_hidden_does_not_change_the_view():

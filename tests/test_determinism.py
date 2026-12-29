@@ -7,8 +7,10 @@ from pathlib import Path
 import pytest
 
 from game.core import Game, copy, load, observe, replay, save
+from game.core.lands import CLIMATES
 from game.core.replay import apply, checkpoints
 from game.core.save import BadSave, from_dict, to_dict
+from game.core.worlds import nature
 from game.testkit.bots import RandomBot, WalkerBot
 
 from .replays import RECIPES, first_difference, read, record
@@ -195,17 +197,21 @@ def test_regression_replay(name):
 
 
 def test_the_recordings_cover_what_the_rules_can_do():
-    happened, worlds, two_turns = set(), set(), False
+    happened, elements, worlds, two_turns = set(), set(), set(), False
     for name in RECIPES:
         stored = read(name)
         game = Game(stored["seed"])
         for entry in stored["log"]:
             before = game.turn
-            happened |= {e["type"] for e in apply(game, entry)}
+            events = apply(game, entry)
+            happened |= {e["type"] for e in events}
+            elements |= {e["element"] for e in events if e["type"] == "harm"}
             two_turns |= game.turn == before + 2
         worlds |= {(game.seed, number) for number in game.worlds}
     assert happened == {"move", "attack", "notice", "death", "travel", "respawn", "harm", "mend", "debug"}
-    assert len(worlds) > 10 and two_turns
+    assert len(worlds) > 10 and two_turns and "thorns" in elements and len(elements) > 1
+    climates = {nature(seed, number).climate for seed, number in worlds}
+    assert climates == set(CLIMATES)  # home counts as underground
 
 
 def test_a_replay_that_goes_wrong_is_reported():
