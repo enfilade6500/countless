@@ -10,6 +10,8 @@ import os
 import sys
 from pathlib import Path
 
+from game.core import BACKGROUNDS
+
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
@@ -38,6 +40,8 @@ def _parser() -> argparse.ArgumentParser:
                       help="the run's file, shared with python -m game")
     play.add_argument("--seed", type=int, help="start a new run with this seed")
     play.add_argument("--force", action="store_true", help="with --seed: replace the run already in the file")
+    play.add_argument("--background", choices=list(BACKGROUNDS),
+                      help="who you were before the first turn of a new run; asked in the window if not given")
     play.set_defaults(run=_play)
 
     replay = commands.add_parser("replay", help="play a recorded run back")
@@ -47,10 +51,12 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _play(args) -> int:
-    from .session import Session, new_seed, set_aside
+    from .session import Session, is_old, new_seed, set_aside
     from .window import PlayScreen, run
 
     seed, note = args.seed, None
+    if args.background and seed is None and args.save.exists() and not is_old(args.save):
+        raise ValueError(f"{args.save} already holds a run, so it is too late for a background; add --seed and --force")
     kept = set_aside(args.save)
     if kept:
         note = f"The run in {args.save} is from an earlier version and cannot go on. It is kept as {kept.name}."
@@ -65,8 +71,10 @@ def _play(args) -> int:
         print(f"{why}A new one starts there with seed {seed}.")
     session = Session(args.save) if seed is None else Session.start(seed, args.save)
     if note:
-        session.messages.append((session.game.turn, note))
-    run(PlayScreen(session))
+        session.note(note)
+    if args.background:
+        session.begin(args.background)
+    run(PlayScreen(session, ask=not session.game.log))
     print(f"Turn {session.game.turn} is saved in {session.path}")
     return 0
 

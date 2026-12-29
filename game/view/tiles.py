@@ -4,8 +4,9 @@ It is drawn by the `form` of each material, in its own colours. No cell has an
 edge of its own: borders between grounds, shores and the outlines of rock wander
 a little, always the same way in the same place.
 
-The map is painted in blocks of BLOCK x BLOCK cells that keep to their place in
-the world, and a block is painted again only where the player has learned more.
+The map is painted in blocks of cells that keep to their place in the world,
+and a block is painted again only where the player has learned more. Small cells
+are painted more simply, by `far.py`.
 What is out of sight is dimmed afterwards, so that looking around costs little.
 Everything is made from the player's view, and unknown cells stay dark.
 """
@@ -16,103 +17,36 @@ from functools import lru_cache
 import numpy as np
 import pygame as pg
 
-from . import plants, textures
+from . import far, plants, textures
+from .land import EARTH, HIDDEN, NOTHING, REMEMBERED, SEEN, UNKNOWN, WET, Land, beside, scatter
 from .plants import HIGH, SHAPES, STANDING, WIDE
 from .textures import APRON, PERIOD
 
 BACKGROUND = (13, 14, 17)
 FADED = (116, 121, 133)  # out of 255; what is remembered is grey, times this
 
-# How a cell is known to whoever looks.
-SEEN, REMEMBERED, HIDDEN, UNKNOWN = range(4)
-
-BLOCK = PERIOD
-MARGIN = BLOCK + 3  # cells the view must hold on every side of the window, so that blocks at its edge are whole
+BLOCK, FAR_BLOCK = PERIOD, 2 * PERIOD  # cells along a painted block, and where cells are small
+FAR = 15  # cells of up to this size are painted as from afar
+REACH = APRON + 2  # cells around a part that are read to paint it
+TOUCHED = 2  # cells around a change that may look different after it
+MARGIN = FAR_BLOCK + 2 * REACH  # cells the view must hold on every side of the window, for blocks at its edge
+SPARE = 14  # to start on another part costs as much as painting about this many cells
 KEPT = 40_000_000  # pixels of painted blocks to keep
-
-ROCKY = ("rock", "masonry")
-WET = ("shallow", "deep")
-NOTHING = -1
-EARTH = 100  # added to a code: the earth under plants of that code
-
-
-def tones(form: str):
-    """How a material's colour is brought within limits before it is painted."""
-    return textures.rock_tone if form in ROCKY else textures.water_tone if form in WET else textures.ground_tone
-
-
-# ---- what lies where ---------------------------------------------------------
-
-
-class Land:
-    """A view sorted into layers: ground, rock on it, and what stands there. Arrays of tile codes."""
-
-    def __init__(self, known: dict, materials: dict):
-        self.left, self.top = known["left"], known["top"]
-        rows = known["tiles"]
-        self.shape = len(rows), len(rows[0])
-        letters = np.frombuffer("".join(rows).encode("ascii"), np.uint8).reshape(self.shape).astype(np.int16)
-        state = np.where(letters == 32, UNKNOWN, np.where(letters < 97, SEEN, REMEMBERED))
-        if "hidden" in known:
-            more = np.frombuffer("".join(known["hidden"]).encode("ascii"), np.uint8).reshape(self.shape)
-            hidden = (letters == 32) & (more != 32)
-            letters = np.where(hidden, more, letters)
-            state = np.where(hidden, HIDDEN, state)
-        self.state = state.astype(np.uint8)
-        codes = np.where(letters == 32, NOTHING, np.where(letters < 97, letters - 65, letters - 97)).astype(np.int16)
-        self.looks = {ord(letter) - 65: plants.key_of(m) for letter, m in materials.items()}
-
-        forms = np.full(256, 3, np.uint8)  # 0 ground, 1 rock, 2 standing, 3 unknown
-        wet = np.zeros(256, bool)
-        for code, (_, form, *_) in self.looks.items():
-            forms[code] = 1 if form in ROCKY else 2 if form in STANDING else 0
-            wet[code] = form in WET
-        kind = forms[codes]
-        self.standing = np.where(kind == 2, codes, NOTHING).astype(np.int16)
-        # Rock goes on into the unknown, so that its edge there is not taken for its real one.
-        rock = np.where(kind == 1, codes, NOTHING)
-        solid = np.where(kind == 3, NOTHING, np.where(kind == 1, codes, NOTHING - 1))
-        self.rock = np.where(kind == 3, np.maximum(_spread(solid, NOTHING, 1), NOTHING), rock).astype(np.int16)
-        # Under rock and plants lies the ground beside them; dry ground, if there is any.
-        ground = np.where(kind == 0, codes, NOTHING)
-        dry = _spread(np.where(wet[ground], NOTHING, ground), NOTHING, 1)
-        ground = _spread(np.where(ground == NOTHING, dry, ground), NOTHING, 3)
-        lost = ground == NOTHING
-        self.ground = np.where(lost & (kind == 2), codes + EARTH, ground).astype(np.int16)
-        self.ground[lost & (kind == 1)] = codes[lost & (kind == 1)] + EARTH
-        self.whole = np.stack([self.ground, self.rock, self.standing, (self.state == UNKNOWN).astype(np.int16)])
-
-
-def _spread(codes: np.ndarray, empty: int, times: int) -> np.ndarray:
-    """Fill empty cells from their neighbours."""
-    codes = codes.copy()
-    for _ in range(times):
-        if not (codes == empty).any():
-            break
-        wide = np.pad(codes, 1, constant_values=empty)
-        found = np.full_like(codes, empty)
-        for dy, dx in ((1, 0), (0, 1), (0, -1), (-1, 0), (1, 1), (1, -1), (-1, 1), (-1, -1)):
-            beside = wide[1 + dy : wide.shape[0] - 1 + dy, 1 + dx : wide.shape[1] - 1 + dx]
-            found = np.where(found == empty, beside, found)
-        codes = np.where(codes == empty, found, codes)
-    return codes
-
-
-def _scatter(x: np.ndarray, y: np.ndarray, salt: int) -> np.ndarray:
-    """A number from 0 to 65535 that belongs to a place."""
-    mixed = (x.astype(np.int64) * 73856093 ^ y.astype(np.int64) * 19349663 ^ salt * 83492791) & 0xFFFFFFFF
-    mixed = (mixed ^ mixed >> 15) * 0x2C1B3C6D & 0xFFFFFFFF
-    mixed = (mixed ^ mixed >> 12) * 0x297A2D39 & 0xFFFFFFFF
-    return (mixed ^ mixed >> 15) & 0xFFFF
 
 
 # ---- painting ----------------------------------------------------------------
 
-REACH = APRON + 2  # cells around a part that can touch how it looks
-
 
 def _paint(land: Land, column: int, row: int, wide: int, high: int, size: int) -> pg.Surface:
     """Paint a part of the land. The column and row count from the view's corner; the part lies within one block."""
+    surface = pg.Surface((wide * size, high * size))
+    surface.blit((far.paint if size <= FAR else _near)(land, column, row, wide, high, size), (0, 0))
+    _stand(surface, land, column, row, wide, high, size)
+    return surface
+
+
+def _near(land: Land, column: int, row: int, wide: int, high: int, size: int) -> pg.Surface:
+    """The ground and rock of a part of the land, in full detail."""
     x, y = land.left + column, land.top + row  # in the world
     # A little more is worked out on every side, because rock throws shadows and shows its front.
     edge = size // 2 + 1
@@ -123,15 +57,11 @@ def _paint(land: Land, column: int, row: int, wide: int, high: int, size: int) -
     around = slice(row - REACH, row + high + REACH), slice(column - REACH, column + wide + REACH)
     ground, rock, unknown = land.ground[around], land.rock[around], land.state[around] == UNKNOWN
 
-    *noise, grain = (field[view] for field in textures.bends(size))
+    *noise, grain = (field[view] for field in _borders(size))
     down, across = _weights(high, size, True), _weights(wide, size, True).T
     ease_down, ease_across = _weights(high, size, False), _weights(wide, size, False).T
     cy = (np.arange(height) + REACH * size - edge) // size
     cx = (np.arange(width) + REACH * size - edge) // size
-
-    # Borders may wander at the edges of cells, but the middle of a cell always shows what is there.
-    beside = np.maximum(_off_middle(high, size)[:, None], _off_middle(wide, size)) * 0.2 + 0.1
-    noise = [field * beside for field in noise]
 
     def share(cells: np.ndarray) -> np.ndarray:
         """How much of each pixel is theirs: all at their middles, half at a straight edge, rounded at corners."""
@@ -157,7 +87,7 @@ def _paint(land: Land, column: int, row: int, wide: int, high: int, size: int) -
             water = mine if water is None else water + mine
         weight = mine + noise[code % 4]
         if not liquid:
-            weight += 0.04 * grain
+            weight += grain
         if most is None:
             most = weight
             continue
@@ -215,26 +145,25 @@ def _paint(land: Land, column: int, row: int, wide: int, high: int, size: int) -
         plain = solid & (shade > -0.3)
         shade[plain & ~(_moved(blocked, lip, lip) & _moved(blocked, lip, 0))] += 0.13
         shade[plain & ~_moved(blocked, -2 * lip, 0)] -= 0.2
-        for far, dim in ((0.1, 0.17), (0.2, 0.13), (0.32, 0.1)):
-            shade[_moved(solid, round(far * size * 0.7), round(far * size)) & ~solid] -= dim
+        for away, dim in ((0.1, 0.17), (0.2, 0.13), (0.32, 0.1)):
+            shade[_moved(solid, round(away * size * 0.7), round(away * size)) & ~solid] -= dim
 
     inner = slice(edge, -edge), slice(edge, -edge)
     out = np.clip(out[inner] * (1 + shade[inner])[..., None], 0, 255).astype(np.uint8)
-    surface = pg.image.frombuffer(out.tobytes(), (wide * size, high * size), "RGB")
-    if pg.display.get_init() and pg.display.get_surface():
-        surface = surface.convert()
-    else:
-        surface = surface.copy()  # its own memory, to be painted on
-    _stand(surface, land, column, row, wide, high, size)
-    return surface
+    return pg.image.frombuffer(out.tobytes(), (wide * size, high * size), "RGB")
 
 
-@lru_cache(maxsize=64)
-def _off_middle(count: int, size: int) -> np.ndarray:
-    """For each pixel along a part: 0 in the middle of a cell, 1 at its edge, squared."""
-    edge = size // 2 + 1
-    at = (np.arange(count * size + 2 * edge, dtype=np.float32) + 0.5 - edge) / size % 1
-    return (2 * at - 1) ** 2
+@lru_cache(maxsize=8)
+def _borders(size: int) -> tuple[np.ndarray, ...]:
+    """What makes borders wander, laid out like a texture, and a fine grain for those between dry grounds.
+
+    They may wander at the edges of cells, but the middle of a cell always shows what is there.
+    """
+    *fields, grain = textures.bends(size)
+    at = (np.arange(len(grain), dtype=np.float32) + 0.5) / size % 1
+    off_middle = (2 * at - 1) ** 2
+    beside = np.maximum(off_middle[:, None], off_middle) * 0.2 + 0.1
+    return *(field * beside for field in fields), 0.04 * grain
 
 
 def _moved(mask: np.ndarray, right: int, down: int) -> np.ndarray:
@@ -292,7 +221,7 @@ def _broad(x: int, y: int, wide: int, high: int, size: int) -> np.ndarray:
         across, x0 = _broad_weights(x % around, wide, size, step)
         nx, ny = np.meshgrid(np.arange(x0, x0 + across.shape[1]) + x // around * (around // step),
                              np.arange(y0, y0 + down.shape[1]) + y // around * (around // step))
-        points = (_scatter(nx, ny, step) / 32768 - 1).astype(np.float32)
+        points = (scatter(nx, ny, step) / 32768 - 1).astype(np.float32)
         total = total + strong * (down @ points @ across.T)
     return total
 
@@ -325,8 +254,8 @@ def _stand(surface: pg.Surface, land: Land, column: int, row: int, wide: int, hi
     if not len(ys):
         return
     wx, wy = xs + land.left + column - 1, ys + land.top + row - 1
-    shape = _scatter(wx, wy, 1) % (2 * SHAPES)
-    jx, jy = (_scatter(wx, wy, salt) / 65536 - 0.5 for salt in (2, 3))  # nothing grows in rows
+    shape = scatter(wx, wy, 1) % (2 * SHAPES)
+    jx, jy = (scatter(wx, wy, salt) / 65536 - 0.5 for salt in (2, 3))  # nothing grows in rows
     todo = []
     for code, cx, cy, kind, dx, dy in zip(codes[ys, xs].tolist(), (xs - 1).tolist(), (ys - 1).tolist(), shape.tolist(),
                                           jx.tolist(), jy.tolist(), strict=True):
@@ -344,38 +273,66 @@ def _stand(surface: pg.Surface, land: Land, column: int, row: int, wide: int, hi
 # ---- blocks ------------------------------------------------------------------
 
 
+class _Block:
+    """A painted block: its picture, the land it was painted from, and which cells must be painted before they show."""
+
+    def __init__(self, side: int, size: int):
+        self.picture = pg.Surface((side * size, side * size))
+        self.picture.fill(BACKGROUND)
+        self.land: np.ndarray | None = None
+        self.stale = np.ones((side, side), bool)
+
+
 class _Blocks:
-    """Painted blocks, the ones used last kept longest."""
+    """The blocks used last are kept longest."""
 
     def __init__(self):
-        self.kept: OrderedDict[tuple, tuple[np.ndarray, pg.Surface]] = OrderedDict()
+        self.kept: OrderedDict[tuple, _Block] = OrderedDict()
 
-    def get(self, land: Land, world: tuple, column: int, row: int, size: int) -> pg.Surface | None:
-        """The block whose corner is there, painted afresh where it is out of date."""
-        rows, columns = slice(row - REACH, row + BLOCK + REACH), slice(column - REACH, column + BLOCK + REACH)
-        now = land.whole[:, rows, columns]
-        if now[3].all():
+    def get(self, land: Land, world: int, column: int, row: int, size: int, side: int) -> pg.Surface | None:
+        """The block of `side` cells whose corner is there, painted where it shows and is out of date."""
+        shown = land.shown[row : row + side, column : column + side]
+        if not shown.any():
             return None
         key = world, land.left + column, land.top + row, size
-        old = self.kept.get(key)
-        if old is None:
-            surface = _paint(land, column, row, BLOCK, BLOCK, size)
-        else:
-            surface = old[1]
-            changed = (old[0] != now).any(0)
-            if changed.any():
-                ys, xs = np.nonzero(changed)
-                # A change shows up to REACH cells away; the block begins REACH cells into `now`.
-                x0, x1 = max(0, xs.min() - 2 * REACH), min(BLOCK, xs.max() + 1)
-                y0, y1 = max(0, ys.min() - 2 * REACH), min(BLOCK, ys.max() + 1)
-                if x0 < x1 and y0 < y1:
-                    part = _paint(land, column + int(x0), row + int(y0), int(x1 - x0), int(y1 - y0), size)
-                    surface.blit(part, (int(x0) * size, int(y0) * size))
-        self.kept[key] = now.copy(), surface
+        block = self.kept.get(key)
+        if block is None:
+            block = self.kept[key] = _Block(side, size)
         self.kept.move_to_end(key)
-        while len(self.kept) > max(8, KEPT // (BLOCK * size) ** 2):
+        now = land.whole[:, row - REACH : row + side + REACH, column - REACH : column + side + REACH]
+        if block.land is not None:
+            changed = (block.land != now).any(0)
+            if changed.any():
+                block.stale |= beside(changed, TOUCHED)[REACH:-REACH, REACH:-REACH]
+                block.land = now.copy()
+        else:
+            block.land = now.copy()
+        for x, y, wide, high in _parts(block.stale & shown):
+            block.picture.blit(_paint(land, column + x, row + y, wide, high, size), (x * size, y * size))
+            block.stale[y : y + high, x : x + wide] = False
+        while len(self.kept) > max(8, KEPT // (side * size) ** 2):
             self.kept.popitem(last=False)
-        return surface
+        return block.picture
+
+
+def _parts(marked: np.ndarray, x: int = 0, y: int = 0) -> list[tuple[int, int, int, int]]:
+    """Rectangles that cover the marked cells. Fewer and larger ones, unless much would be painted for nothing."""
+    ys, xs = np.nonzero(marked)
+    if not len(ys):
+        return []
+    left, right, top, bottom = int(xs.min()), int(xs.max()) + 1, int(ys.min()), int(ys.max()) + 1
+    wide, high = right - left, bottom - top
+    if wide * high - len(ys) > SPARE:
+        inner = marked[top:bottom, left:right]
+        if wide >= high:
+            half = wide // 2
+            parts = _parts(inner[:, :half], 0, 0) + _parts(inner[:, half:], half, 0)
+        else:
+            half = high // 2
+            parts = _parts(inner[:half], 0, 0) + _parts(inner[half:], 0, half)
+        if sum(w * h for _, _, w, h in parts) + SPARE * (len(parts) - 1) < wide * high:
+            return [(x + left + px, y + top + py, w, h) for px, py, w, h in parts]
+    return [(x + left, y + top, wide, high)]
 
 
 _blocks = _Blocks()
@@ -403,15 +360,16 @@ def draw(target: pg.Surface, known: dict, materials: dict, size: int, area: pg.R
     target.fill(BACKGROUND, area)
     clip = target.get_clip()
     target.set_clip(area.clip(clip) if clip.size else area)
-    column = first_x - (land.left + first_x) % BLOCK
+    side = FAR_BLOCK if size <= FAR else BLOCK
+    column = first_x - (land.left + first_x) % side
     while column <= last_x:
-        row = first_y - (land.top + first_y) % BLOCK
+        row = first_y - (land.top + first_y) % side
         while row <= last_y:
-            block = _blocks.get(land, world, column, row, size)
+            block = _blocks.get(land, world, column, row, size, side)
             if block:
                 target.blit(block, (ox + column * size, oy + row * size))
-            row += BLOCK
-        column += BLOCK
+            row += side
+        column += side
     window = slice(first_y - 1, last_y + 2), slice(first_x - 1, last_x + 2)
     _veil(target, land.state[window], size, area, (ox + (first_x - 1) * size, oy + (first_y - 1) * size))
     for y, x in np.argwhere(land.state[window] == HIDDEN).tolist():
@@ -422,16 +380,23 @@ def draw(target: pg.Surface, known: dict, materials: dict, size: int, area: pg.R
 
 def _veil(target: pg.Surface, state: np.ndarray, size: int, area: pg.Rect, origin: tuple[int, int]) -> None:
     """Dim what is remembered and hide what is unknown, with soft edges."""
-    if (state == SEEN).all():
-        return
-    # What memory keeps: the shapes, darker, with little colour.
-    # From a copy: grayscale() of a part of a wider surface comes out skewed (pygame-ce 2.5).
-    grey = pg.transform.grayscale(target.subsurface(area).copy())
-    memory = _scratch(area.size)
-    memory.blit(grey, (0, 0))
-    at = origin[0] - area.left, origin[1] - area.top
-    memory.blit(_soft(state != SEEN, size, FADED, 0.66), at, special_flags=pg.BLEND_RGBA_MULT)
-    target.blit(memory, area)
+    ys, xs = np.nonzero((state == REMEMBERED) | (state == HIDDEN))
+    if len(ys):
+        # What memory keeps: the shapes, darker, with little colour. Only the part of the map that has any is worked on.
+        x0, x1 = max(0, xs.min() - 1), min(state.shape[1], xs.max() + 2)
+        y0, y1 = max(0, ys.min() - 1), min(state.shape[0], ys.max() + 2)
+        box = pg.Rect(origin[0] + int(x0) * size, origin[1] + int(y0) * size, int(x1 - x0) * size, int(y1 - y0) * size)
+        part = box.clip(area)
+        # From a copy: grayscale() of a part of a wider surface comes out skewed (pygame-ce 2.5).
+        grey = pg.transform.grayscale(target.subsurface(part).copy())
+        memory = _scratch(area.size)
+        here = pg.Rect((0, 0), part.size)
+        memory.set_clip(here)
+        memory.blit(grey, (0, 0))
+        memory.blit(_soft(state[y0:y1, x0:x1] != SEEN, size, FADED, 0.66), (box.x - part.x, box.y - part.y),
+                    special_flags=pg.BLEND_RGBA_MULT)
+        memory.set_clip(None)
+        target.blit(memory, part, here)
     if (state == UNKNOWN).any():
         target.blit(_soft(state == UNKNOWN, size, BACKGROUND, 1, 1.5), (origin[0], origin[1]))
 
@@ -444,7 +409,7 @@ def _scratch(size: tuple[int, int]) -> pg.Surface:
 
 def _soft(mask: np.ndarray, size: int, colour: tuple, strong: float, sharp: float = 1.0) -> pg.Surface:
     """The marked cells as a sheet of one colour with soft edges: a small one worked out, then made larger."""
-    fine = min(6, size)
+    fine = min(6 if mask.size < 6000 else 3, size)
     field = mask.astype(np.float32)
     ix, fx = _between(mask.shape[1], fine)
     iy, fy = _between(mask.shape[0], fine)
@@ -484,7 +449,8 @@ def sample(material: dict, size: int, cell: int) -> pg.Surface:
         image.fill((66, 62, 54))
         image.blit(plants.icon(key, size), (0, 0))
         return image
-    surface = textures.texture(name, form, colour, cell)[:size, :size].copy()
+    # From afar the map uses textures made at one larger size.
+    surface = textures.texture(name, form, colour, far.DRAWN if cell <= FAR else cell)[:size, :size].copy()
     image.blit(pg.image.frombuffer(surface.tobytes(), (size, size), "RGB"), (0, 0))
     return image
 
@@ -494,5 +460,7 @@ def forget() -> None:
     _hatch.cache_clear()
     _scratch.cache_clear()
     _last.clear()
+    _borders.cache_clear()
+    far.forget()
     textures.forget()
     plants.forget()
