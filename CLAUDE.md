@@ -39,7 +39,7 @@ python -m game.view replay FILE      play back a save or a tests/replays file
 - Work done each turn must not grow with the explored world. Touch active chunks only.
 - Path-finding is the easiest way to lose speed. Use the shared distance map, not a search per creature.
 - Players of any kind, bots and LLMs included, decide from `observe(game)`, never from the full state.
-- Numbers that shape play live in `rules.py`, and what worlds are made of in `worlds.py`.
+- Numbers that shape play live in `rules.py`, and what worlds are made of in `lands.py`, `flora.py` and `fauna.py`. `worlds.py` puts them together.
 - Rules act on properties of materials and species, never on their names or on a world's number.
 - `nature` and `generate` are pure functions of seed, world and place. Use whole numbers there, so that every machine makes the same worlds. Changing them changes the worlds in existing saves, so raise `FORMAT`.
 - Never scale anything to the player or to the world's number, and never let the player's view tell more than the player has found out.
@@ -58,7 +58,7 @@ It works headless, has a test, and passes the regression replays. Run the benchm
 python -m game.testkit run --bot random --games 200
 python -m game.testkit run --bot explorer --games 100
 python -m game.testkit run --bot random --games 200 --world random --waking
-python -m game.testkit survey --seed 7 --worlds 24      after a change to worlds.py
+python -m game.testkit survey --seed 7 --worlds 24      after a change to what worlds are made of
 ```
 
 - **A failure** is saved one turn before it happens. `python -m game.testkit check --save FILE` shows it again, and says so once it is fixed. `python -m game view --save FILE` shows the scene.

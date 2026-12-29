@@ -6,6 +6,9 @@ Travel between limitless generated worlds, each with as much generated detail as
 
 - **Nothing is scaled or levelled.** How hard a place is follows from its random features, and from how they meet the character's strengths. If a world is too hard, come back later or find a creative way through.
 - **Worlds surprise.** Nothing announces what a world holds. It comes out by going there.
+- **The ground is real, the fantasy is seasoning.** Worlds are made of actual rocks, soils, waters and climates. Plants and creatures are invented but could be believed in. The strange is rare, so that it stays strange.
+- **Not gamey, not a cartoon.** Hazards such as thorns, mud, scree or lava belong to the place they are in, and are not the main thing. Names, descriptions and pictures stay sober.
+- **Things can be looked at.** Whatever the player sees or remembers can be described from afar, without taking a turn.
 - **Death is not the point.** For now the player wakes at the world's gate. Permanent death may come later as a mode, not as the main way to play.
 - **Generate properties, not finished things.** Terrain, creatures, items and magic should share a small set of properties, so that every new system combines with those already there.
 - **The test for a new feature:** does it change what the player decides to do? If it only changes names or numbers, it adds noise.
@@ -13,8 +16,9 @@ Travel between limitless generated worlds, each with as much generated detail as
 ## Steps
 
 1. **Worlds and portals** with their own laws, terrain, biomes and substances. Built.
-2. **Creatures** with bodies, senses, temper and ways of moving. A first version is built.
-3. **Characters:** stats and skills that open different approaches.
-4. **Resources, items and treasure**, with properties that come from their world.
-5. **Crafting** that combines those properties.
-6. **Magic** that bends them, perhaps by different laws in each world.
+2. **Plants** that suit their climate. A first version is built.
+3. **Creatures** with bodies, senses, temper and ways of moving. A first version is built.
+4. **Characters:** stats and skills that open different approaches.
+5. **Resources, items and treasure**, with properties that come from their world.
+6. **Crafting** that combines those properties.
+7. **Magic** that bends them, perhaps by different laws in each world.

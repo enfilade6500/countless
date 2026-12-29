@@ -36,7 +36,15 @@ The consequence is that nothing happens between frozen chunks: no migration, no 
 
 **Properties carry the rules.** A material can block walking, block sight, be liquid, harm by an element, slow or mend. A species has a way of moving, elements it is immune to, senses, a temper, a reach, a speed and prey. Rules read these and never names. That is what lets a creature that cannot swim be escaped across water, or a hunter be led to its prey.
 
-**Names and glyphs give nothing away.** What a substance does is told only once the player has stood on it. That knowledge belongs to the world and is part of the state.
+**Land comes from geography.** A world has a climate, two kinds of bedrock and a few kinds of country that occur in that climate (`lands.py`). Height decides what lies under water and what is bare rock. Rivers follow a line through a second field. Soils, plants and names follow from these. An earlier version drew substances at random, which felt like a toy.
+
+**Every plant is made up, within its climate.** `flora.py` gives each world at most eight, each with a form, a name, colours and a description that agree with each other. Plants gather in groves and patches.
+
+**Things that look natural behave naturally.** Thorns scratch, mud slows, lava burns, and one can tell by looking. Herbs, ferns and fungi may do something hidden. What it is, is told only once the player has stood there. That knowledge belongs to the world and is part of the state.
+
+**Looking takes no turn.** `examine` answers from the player's own view, so it cannot tell anything new.
+
+**A world has at most 26 materials**, because the view names them by letter.
 
 **Difficulty is rolled, not fitted.** Each world leans mild or wild at random, each species strays from that, and nothing looks at the player or the world's number.
 
@@ -48,7 +56,7 @@ The consequence is that nothing happens between frozen chunks: no migration, no 
 
 **When the player wakes, the creatures have lost interest.** They forget, and those near the gate have gone elsewhere in their chunk. Without this, a pack at the gate killed one test player 203 times.
 
-**The world's `sight` counts from the player's own cell**, so sight 3 shows two cells further. Home's 8 shows seven.
+**The world's `sight` counts from the player's own cell**, so home's 8 shows seven cells further. Outdoors it is 11 to 15, less in fog and caves.
 
 **Creature numbers depend on the order of visiting.** Terrain and starting creatures do not.
 
@@ -77,7 +85,7 @@ The consequence is that nothing happens between frozen chunks: no migration, no 
 These exist so that there is something to run. The game design should replace them freely:
 
 - the goblin, all combat numbers and healing rates (`rules.py`)
-- the lists and odds in `worlds.py`: they are a first draft to play with
+- the lists and odds in `lands.py`, `flora.py` and `fauna.py`: a draft to play with
 - eight-way movement, with diagonal steps between two walls allowed
 - a world without edges
 - the look of the window: letters and shapes on coloured cells
