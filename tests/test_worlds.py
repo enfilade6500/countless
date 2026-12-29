@@ -7,10 +7,11 @@ import pytest
 
 from game.core import Game, IllegalAction, copy, load, observe, replay, save
 from game.core.game import _chunk_hash
+from game.core.fauna import TEMPERS
 from game.core.generate import _gates, generate
 from game.core.rules import CHUNK, QUIET_WAKING, SIGHT, START
 from game.core.state import FLOOR, PORTAL, cell_index
-from game.core.worlds import _BASE, _TEMPERS, GOBLIN, HOME, Material, Species, _finish, destination, nature
+from game.core.worlds import _BASE, GOBLIN, HOME, Material, Species, _finish, destination, nature
 from game.testkit import Checker, check
 from game.testkit.bots import RandomBot
 
@@ -233,7 +234,7 @@ def test_worlds_differ_from_each_other():
     worlds = [nature(3, number) for number in range(1, 101)]
     assert len({w.name for w in worlds}) > 80
     assert {w.sight for w in worlds} == {3, 4, 5, 6, 7, 8} and {0, 3, 20} <= {w.regen for w in worlds}
-    assert {s.temper for w in worlds for s in w.species.values()} == set(_TEMPERS)
+    assert {s.temper for w in worlds for s in w.species.values()} == set(TEMPERS)
     assert {s.speed for w in worlds for s in w.species.values()} == {1, 2, 3, 4}
 
 
@@ -257,7 +258,7 @@ def test_what_is_generated_stays_within_its_limits():
             assert acts.setdefault(m.name, replace(m, colour=(0, 0, 0))) == replace(m, colour=(0, 0, 0)), m.name
         for s in world.species.values():
             assert s.hp > 0 and 0 < s.damage[0] <= s.damage[1] and 1 <= s.speed <= 4 and s.regen > 0
-            assert s.reach <= s.notices <= 12 and s.temper in _TEMPERS and s.prey <= world.species.keys()
+            assert s.reach <= s.notices <= 12 and s.temper in TEMPERS and s.prey <= world.species.keys()
         assert 3 <= world.sight <= SIGHT
         for biome in world.biomes:
             ground, solid = world.materials[biome.ground], world.materials[biome.solid]
@@ -798,7 +799,7 @@ def test_a_view_tells_nothing_about_the_nature_of_a_world():
         shown = {k: v for k, v in observe(game).items() if k not in ("map", "materials")}
         assert not words(shown) & {
             "temper", "prey", "immune", "speed", "notices", "scent", "reach", "drains", "damage", "memory", "regen",
-            "sight", "harm", "slow", "mend", "element", "species", "came_from", *_TEMPERS,
+            "sight", "harm", "slow", "mend", "element", "species", "came_from", *TEMPERS,
         }
         for ground in observe(game)["materials"].values():
             assert set(ground) == {"name", "glyph", "colour", "walk", "effect"} and ground["effect"] is None

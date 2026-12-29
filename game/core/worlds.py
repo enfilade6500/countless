@@ -68,6 +68,7 @@ class Nature:
     peaks: int = 256  # land higher than this is rock
     # Lookup tables by tile code, made from the materials.
     walk: bytes = field(default=b"", repr=False)
+    glyphs: bytes = field(default=b"", repr=False)
     slow: bytes = field(default=b"", repr=False)  # empty if nothing slows
     see: np.ndarray = field(default=None, repr=False)
     safe: np.ndarray = field(default=None, repr=False)  # walkable and harmless
@@ -94,6 +95,7 @@ def _finish(world: Nature) -> Nature:
         species[s.name] = replace(s, enters=bytes(_enters(s, m) for m in materials).ljust(256, b"\0"))
     return replace(
         world, species=species, walk=walk,
+        glyphs="".join(m.glyph for m in materials).encode("ascii").ljust(32),
         slow=bytes(m.slow for m in materials).ljust(256, b"\0") if any(m.slow for m in materials) else b"",
         see=np.frombuffer(bytes(m.see for m in materials).ljust(256, b"\0"), np.uint8),
         safe=np.frombuffer(bytes(m.walk and not m.harm for m in materials).ljust(256, b"\0"), np.uint8),
@@ -196,9 +198,9 @@ def _imagine(seed: int, number: int) -> Nature:
         # Dealt out in turn, so that every species lives somewhere, and then some live here too.
         homes = natives[i :: len(lands)] or natives[:1]
         homes += some(rng, [n for n in natives if n not in homes], rng.between(0, 1))
+        biome = _biome(rng, palette, land, bedrock[i % 2], plants, crystal)
         biomes.append(replace(
-            _biome(rng, palette, land, bedrock[i % 2], plants, crystal),
-            name=_place_name(land, moods.pop(), rocks[i % 2], flora["trees"]),
+            biome, name=_place_name(land, moods.pop(), rocks[i % 2], palette.materials[biome.fill].name),
             dwellers=tuple((n, rng.between(1, 4)) for n in homes),
         ))
 
@@ -217,7 +219,8 @@ def _imagine(seed: int, number: int) -> Nature:
 
 
 def _biome(rng: Rng, palette: _Palette, land: Land, rock: int, plants: dict[str, list[int]], crystal: int) -> Biome:
-    trees = some(rng, plants["trees"], rng.between(1, 2))
+    trees = [code for code in plants["trees"] if land.dry or palette.materials[code].form != "cactus"]
+    trees = some(rng, trees, rng.between(1, 2))
     solid = rock
     if land.pattern == "ruins":
         colour = palette.materials[rock].colour
@@ -243,9 +246,9 @@ def _biome(rng: Rng, palette: _Palette, land: Land, rock: int, plants: dict[str,
     )
 
 
-def _place_name(land: Land, mood: str, rock: str, trees: list[Material]) -> str:
+def _place_name(land: Land, mood: str, rock: str, tree: str) -> str:
     if land.named == "tree":
-        return f"{trees[0].name} {land.noun}".capitalize()
+        return f"{tree} {land.noun}".capitalize()
     return f"{rock if land.named == 'rock' else mood} {land.noun}".capitalize()
 
 

@@ -7,7 +7,7 @@ fungi may do something stranger, and nothing says so before one has touched them
 
 from dataclasses import replace
 
-from .kinds import FORMS, Colour, Material, pick, some, vary
+from .kinds import FORMS, Colour, Material, article, pick, some, vary
 from .rng import Rng
 
 _GREENS: tuple[tuple[str, Colour], ...] = (
@@ -29,21 +29,22 @@ _BARKS = (("grey", (124, 118, 110)), ("black", (56, 50, 48)), ("reddish", (128, 
 _PETALS = (("white", (226, 224, 214)), ("yellow", (218, 188, 82)), ("blue", (98, 122, 190)), ("crimson", (172, 54, 60)),
            ("purple", (142, 96, 166)), ("orange", (212, 134, 66)), ("pale pink", (214, 164, 172)))
 
-_FIRST = ("silver", "dusk", "iron", "wind", "moon", "frost", "grey", "salt", "ember", "crook", "black", "honey",
+# No colours among them, because the colour is rolled apart and would give them the lie.
+_FIRST = ("river", "dusk", "iron", "wind", "moon", "frost", "thunder", "salt", "ember", "crook", "night", "honey",
           "ghost",
           "mist", "raven", "stone", "sun", "bitter", "king's", "widow's", "witch", "star", "fen", "hollow", "elder")
 _LAST = {
     "broadleaf": ("oak", "birch", "alder", "willow", "beech", "elm", "maple", "ash", "chestnut", "hornbeam"),
     "conifer": ("pine", "fir", "larch", "spruce", "cedar", "yew"),
-    "palm": ("palm", "date", "plantain"),
+    "palm": ("palm", "sago", "plantain"),
     "dead tree": ("snag",),
     "cactus": ("cactus", "candle", "barrel"),
     "giant fungus": ("cap", "column", "parasol"),
-    "shrub": ("broom", "juniper", "hazel", "sage", "heather", "laurel", "box"),
+    "shrub": ("broom", "juniper", "hazel", "sage", "heather", "laurel", "myrtle"),
     "thorns": ("bramble", "briar", "thorn", "gorse"),
     "fern": ("fern", "bracken", "frond"),
     "tall grass": ("reed", "sedge", "cane", "rush", "grass"),
-    "flower": ("bell", "lily", "wort", "star", "poppy", "bane"),
+    "flower": ("bell", "lily", "wort", "lace", "poppy", "bane"),
     "fungus": ("cap", "puffball", "bracket", "morel"),
 }
 
@@ -73,7 +74,8 @@ def grow(rng: Rng, climate: str) -> dict[str, list[Material]]:
         return _plant(rng, form, names.pop(), leaves)
 
     canopy = _CANOPY[climate]
-    forms = [canopy[0]] if rng.below(4) == 0 else [pick(rng, canopy) for _ in range(rng.between(2, 3))]
+    # The first is there always, so that a jungle never has to do with cacti.
+    forms = [canopy[0]] + [pick(rng, canopy) for _ in range(rng.below(4) and rng.between(1, 2))]
     lush = climate in ("cool", "warm", "hot")
     herbs = ["fungus", "fern"] if climate == "underground" else ["flower"]
     if lush or climate == "cold":
@@ -111,7 +113,7 @@ def _plant(rng: Rng, form: str, first: str, leaves) -> Material:
             traits = {"walk": False}
         case "giant fungus":
             _, accent = pick(rng, _FUNGAL)
-            look = f"a {leaf} fungus as big as a tree, with a {pick(rng, ('flat', 'drooping', 'domed'))} cap"
+            look = f"{article(leaf)} fungus as big as a tree, with a {pick(rng, ('flat', 'drooping', 'domed'))} cap"
             traits = {"walk": False, "see": False}
         case "shrub":
             _, accent = pick(rng, _PETALS)

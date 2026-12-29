@@ -88,6 +88,7 @@ class Land:
     rock: int = 0
     pattern: str = "scatter"  # how the rock lies: scatter, ridges, caves or ruins
     named: str = "any"  # what it is called after: tree, rock or any
+    dry: bool = False  # cacti grow there
 
 
 LANDS = (
@@ -102,14 +103,16 @@ LANDS = (
     Land("meadow", ("cool", "warm"), ("grass", "turf"), "mud", 22, 3, 6, 40, 16, 1),
     Land("marsh", ("cool", "warm", "hot"), ("loam", "peat"), "mud", 126, 5, 8, 12, 80, 0),
     Land("steppe", ("cool", "warm"), ("dry grass", "stony turf"), "scree", 20, 1, 10, 14, 34, 3),
-    Land("savanna", ("hot",), ("dry grass", "dry soil"), "dune sand", 14, 9, 12, 10, 44, 2),
-    Land("scrubland", ("warm", "hot"), ("dry soil", "clay"), "scree", 34, 6, 40, 14, 6, 6),
-    Land("desert", ("hot",), ("sand", "gravel"), "dune sand", 104, 5, 5, 3, 0, 5),
-    Land("badlands", ("warm", "hot"), ("cracked clay", "clay"), "scree", 60, 2, 10, 3, 0, 40, "ridges", "rock"),
+    Land("savanna", ("hot",), ("dry grass", "dry soil"), "dune sand", 14, 9, 12, 10, 44, 2, dry=True),
+    Land("scrubland", ("warm", "hot"), ("dry soil", "clay"), "scree", 34, 6, 40, 14, 6, 6, dry=True),
+    Land("desert", ("hot",), ("sand", "gravel"), "dune sand", 104, 5, 5, 3, 0, 5, dry=True),
+    Land("badlands", ("warm", "hot"), ("cracked clay", "clay"), "scree", 60, 2, 10, 3, 0, 40, "ridges", "rock",
+         dry=True),
     Land("jungle", ("hot",), ("loam", "clay"), "mud", 60, 88, 24, 44, 16, 1, named="tree"),
     Land("highlands", ("frozen", "cold", "cool", "warm"), ("stony turf", "gravel"), "scree", 84, 5, 14, 16, 0, 34,
          "ridges", "rock"),
-    Land("canyons", ("warm", "hot", "volcanic"), ("gravel", "sand"), "scree", 50, 2, 8, 4, 0, 50, "ridges", "rock"),
+    Land("canyons", ("warm", "hot", "volcanic"), ("gravel", "sand"), "scree", 50, 2, 8, 4, 0, 50, "ridges",
+         "rock", dry=True),
     Land("ash plain", ("volcanic",), ("volcanic ash",), "ash drifts", 110, 7, 4, 5, 0, 5),
     Land("cinder field", ("volcanic",), ("cinders", "gravel"), "scree", 80, 3, 5, 4, 0, 30, "ridges", "rock"),
     Land("ruins", ("cold", "cool", "warm", "hot", "volcanic"), ("flagstones",), "rubble", 60, 4, 10, 18, 6, 176,

@@ -19,6 +19,8 @@ _CENTRE = CHUNK // 2
 _MARGIN = 2  # cells of the neighbours that smoothing reads
 _SIDE = CHUNK + 2  # a chunk with a blocked cell all round, for flooding
 _WIDE = CHUNK + 2 * _MARGIN
+_ROOM = 16  # a piece of land with this many cells is worth a way to it
+_CLEARING = 40**2  # how far from the gate the land is shaped for it, squared
 
 
 def generate(seed: int, cx: int, cy: int, number: int = HOME) -> tuple[bytes, list[tuple[str, int, int]]]:
@@ -43,7 +45,6 @@ def _terrain(world: Nature, cx: int, cy: int) -> tuple[np.ndarray, np.ndarray]:
     """Tile codes, and which biome each cell belongs to."""
     x, y, key = cx * CHUNK, cy * CHUNK, world.key
     biome = _biomes(world, cx, cy)
-    speckle = _speckle(key, cx, cy)
     tiles = np.zeros((CHUNK, CHUNK), np.uint8)
     for i in np.unique(biome):
         b = world.biomes[i]
@@ -56,28 +57,65 @@ def _terrain(world: Nature, cx: int, cy: int) -> tuple[np.ndarray, np.ndarray]:
             groves = _field(key, f"groves {code}", x, y, 8 if low else 16)
             thick = np.minimum(common * groves**3 >> 21, 170 if low else 120)
             made[_noise(key, f"plant {code}", cx, cy) < thick] = code
-        made[_solid(key, b, speckle, x, y)] = b.solid
+        made[_solid(key, b, cx, cy)] = b.solid
         here = biome == i
         tiles[here] = made[here]
 
     if world.peaks < 256 or world.sea:
-        height = (_field(key, "height", x, y, 32) * 5 + _field(key, "height", x, y, 16) * 2
-                  + _field(key, "height", x, y, 8)) >> 3
+        height = _height(key, x, y) + _by_the_gate(cx, cy, _lift(key, world.sea, world.peaks))
         tiles[height > world.peaks] = world.cliff
         if world.sea:
             _flood_land(world, tiles, height, world.sea, 5)
     if world.river:
-        course = (_field(key, "river", x, y, 32) * 3 + _field(key, "river", x, y, 16)) >> 2
-        _flood_land(world, tiles, np.abs(course - 128), world.river, 3)
+        course = _course(key, x, y) + _by_the_gate(cx, cy, _bend(key, world.river))
+        _flood_land(world, tiles, np.abs(course), world.river, 3)
     return tiles, biome
 
 
+def _height(key: int, x: int, y: int) -> np.ndarray:
+    return (_field(key, "height", x, y, 32) * 5 + _field(key, "height", x, y, 16) * 2
+            + _field(key, "height", x, y, 8)) >> 3
+
+
+def _course(key: int, x: int, y: int) -> np.ndarray:
+    """A river runs where this is near 0."""
+    return ((_field(key, "river", x, y, 32) * 3 + _field(key, "river", x, y, 16)) >> 2) - 128
+
+
+# Nobody should arrive in the middle of a lake or inside a mountain. So the land
+# rises or sinks a little towards the gate, just enough to leave it on open ground.
+
+
+@lru_cache(maxsize=256)
+def _lift(key: int, sea: int, peaks: int) -> int:
+    here = int(_height(key, 0, 0)[START[1], START[0]])
+    return max(sea + 22, min(peaks - 22, here)) - here
+
+
+@lru_cache(maxsize=256)
+def _bend(key: int, river: int) -> int:
+    here, bank = int(_course(key, 0, 0)[START[1], START[0]]), river + 14
+    return 0 if abs(here) >= bank else bank - here if here >= 0 else -bank - here
+
+
+def _by_the_gate(cx: int, cy: int, much: int) -> np.ndarray | int:
+    """That much at the gate, fading to nothing some way off."""
+    if not much or max(abs(cx), abs(cy)) > 2:
+        return 0
+    across = (np.arange(CHUNK) + cx * CHUNK - START[0]) ** 2
+    down = (np.arange(CHUNK) + cy * CHUNK - START[1]) ** 2
+    near = np.maximum(_CLEARING - across - down[:, None], 0)
+    return near * near * much // _CLEARING**2
+
+
 def _biomes(world: Nature, cx: int, cy: int) -> np.ndarray:
+    """Which biome each cell belongs to."""
     if len(world.biomes) == 1:
-        return np.zeros((CHUNK, CHUNK), np.int64)
+        return np.zeros((CHUNK, CHUNK), np.intp)
     x, y = cx * CHUNK, cy * CHUNK
     return np.argmax([
-        _field(world.key, f"biome {i}", x, y, 32) * 6 + _field(world.key, f"edge {i}", x, y, 8) + b.bias * 6
+        _field(world.key, f"biome {i}", x, y, 32) * 4 + _field(world.key, f"bend {i}", x, y, 16) * 2
+        + _field(world.key, f"edge {i}", x, y, 8) + b.bias * 6
         for i, b in enumerate(world.biomes)
     ], axis=0)
 
@@ -101,11 +139,11 @@ def _flood_land(world: Nature, tiles: np.ndarray, height: np.ndarray, level: int
     tiles[height < level - max(2, level // 5)] = world.deep
 
 
-def _solid(key: int, biome: Biome, speckle: np.ndarray, x: int, y: int) -> np.ndarray:
+def _solid(key: int, biome: Biome, cx: int, cy: int) -> np.ndarray:
     """Where this biome's rock or masonry is, by its pattern."""
-    inner = speckle[_MARGIN:-_MARGIN, _MARGIN:-_MARGIN]
+    x, y = cx * CHUNK, cy * CHUNK
     if biome.pattern == "caves":
-        wall = (speckle < biome.density).astype(np.uint8)
+        wall = (_speckle(key, cx, cy) < biome.density).astype(np.uint8)
         for _ in range(_MARGIN):
             across = wall[:, :-2] + wall[:, 1:-1] + wall[:, 2:]
             wall = ((across[:-2] + across[1:-1] + across[2:]) >= 5).astype(np.uint8)
@@ -113,6 +151,7 @@ def _solid(key: int, biome: Biome, speckle: np.ndarray, x: int, y: int) -> np.nd
     if biome.pattern == "ridges":
         ridge = (_field(key, "ridges", x, y, 16) * 3 + _field(key, "ridges", x, y, 8)) >> 2
         return np.abs(ridge - 128) < biome.density // 2
+    inner = _noise(key, "speckle", cx, cy)
     if biome.pattern == "ruins":  # a grid of rooms, partly fallen down, and in places gone altogether
         rows, columns = np.arange(y, y + CHUNK)[:, None], np.arange(x, x + CHUNK)[None, :]
         lines = (rows % 9 == 0) | (columns % 11 == 0)
@@ -129,7 +168,9 @@ def _noise(key: int, label: str, cx: int, cy: int) -> np.ndarray:
 
 def _speckle(key: int, cx: int, cy: int) -> np.ndarray:
     """A random number from 0 to 255 for each cell of the chunk and a margin around it."""
-    around = np.block([[_noise(key, "speckle", cx + i, cy + j) for i in (-1, 0, 1)] for j in (-1, 0, 1)])
+    around = np.concatenate([
+        np.concatenate([_noise(key, "speckle", cx + i, cy + j) for i in (-1, 0, 1)], axis=1) for j in (-1, 0, 1)
+    ])
     start = CHUNK - _MARGIN
     return around[start : start + _WIDE, start : start + _WIDE]
 
@@ -138,18 +179,16 @@ def _field(key: int, label: str, x: int, y: int, step: int) -> np.ndarray:
     """Smooth hills from 0 to 255: random heights every `step` cells, blended in between."""
     count, cx, cy = CHUNK // step, x // CHUNK, y // CHUNK
     # Each chunk owns the heights in it. The last row and column belong to the next ones.
-    heights = np.empty((count + 1, count + 1), np.int64)
+    heights = np.empty((count + 1, count + 1), np.int32)
     heights[:count, :count] = _heights(key, label, step, cx, cy)
     heights[:count, count] = _heights(key, label, step, cx + 1, cy)[:, 0]
     heights[count, :count] = _heights(key, label, step, cx, cy + 1)[0]
     heights[count, count] = _heights(key, label, step, cx + 1, cy + 1)[0, 0]
-    cell, ease = _blend(step)
-    across = heights[:, cell] * (step - ease) + heights[:, cell + 1] * ease
-    down = across[cell] * (step - ease)[:, None] + across[cell + 1] * ease[:, None]
-    return down // (step * step)
+    down, across, shift = _blend(step)
+    return down @ (heights @ across) >> shift
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=4096)
 def _heights(key: int, label: str, step: int, cx: int, cy: int) -> np.ndarray:
     count = CHUNK // step
     raw = shake_256(repr((key, label, step, cx, cy)).encode()).digest(count * count)
@@ -157,11 +196,15 @@ def _heights(key: int, label: str, step: int, cx: int, cy: int) -> np.ndarray:
 
 
 @lru_cache
-def _blend(step: int) -> tuple[np.ndarray, np.ndarray]:
-    """For each cell of a chunk: which height comes before it, and how much of the next is mixed in."""
+def _blend(step: int) -> tuple[np.ndarray, np.ndarray, int]:
+    """How much of each height goes into each row and each column of a chunk, and the shift that evens it out."""
     cell, part = np.divmod(np.arange(CHUNK), step)
     # An eased blend looks rounder than a straight one: 3t^2 - 2t^3, in whole numbers.
-    return cell, part * part * (3 * step - 2 * part) // (step * step)
+    ease = part * part * (3 * step - 2 * part) // (step * step)
+    down = np.zeros((CHUNK, CHUNK // step + 1), np.int32)
+    down[np.arange(CHUNK), cell] = step - ease
+    down[np.arange(CHUNK), cell + 1] = ease
+    return down, np.ascontiguousarray(down.T), 2 * (step.bit_length() - 1)
 
 
 # ---- connection --------------------------------------------------------------
@@ -198,25 +241,57 @@ def _flood(open_cells: int, start: int) -> int:
 
 def _connect(world: Nature, tiles: np.ndarray, biome: np.ndarray, cx: int, cy: int) -> None:
     """Open a harmless way from each gate to the centre, and close what cannot be reached."""
-    grounds = [b.ground for b in world.biomes]
     centre = _bit(_CENTRE, _CENTRE)
     safe = _bits(world.safe[tiles])
+
+    def open_way(column: int, row: int) -> None:
+        nonlocal safe
+        for x, y in _way_in(Rng(derive(world.key, "way", cx, cy, column, row)), column, row):
+            if not safe & _bit(x, y):
+                ford = world.shallow and tiles[y, x] == world.deep and world.safe[world.shallow]
+                tiles[y, x] = world.shallow if ford else world.biomes[biome[y, x]].ground
+                safe |= _bit(x, y)
+
     if not safe & centre:
-        tiles[_CENTRE, _CENTRE] = grounds[biome[_CENTRE, _CENTRE]]
+        tiles[_CENTRE, _CENTRE] = world.biomes[biome[_CENTRE, _CENTRE]].ground
         safe |= centre
     reached = _flood(safe, centre)
     for gate in _gates(world.key, cx, cy):
         if not reached & _bit(*gate):
-            for x, y in _way_in(Rng(derive(world.key, "way", cx, cy, *gate)), *gate):
-                if not safe & _bit(x, y):
-                    ford = world.shallow and tiles[y, x] == world.deep and world.safe[world.shallow]
-                    tiles[y, x] = world.shallow if ford else grounds[biome[y, x]]
-                    safe |= _bit(x, y)
+            open_way(*gate)
             reached = _flood(safe, centre)
-    walkable = np.frombuffer(world.walk, np.uint8)[tiles] != 0
-    lost = walkable & ~_mask(_flood(_bits(walkable), centre))
-    if lost.any():
-        tiles[lost] = np.array([b.fill or b.solid for b in world.biomes], np.uint8)[biome[lost]]
+
+    walkable = _bits(np.frombuffer(world.walk, np.uint8)[tiles])
+    lost = walkable & ~_flood(walkable, centre)
+    if lost and world.number != HOME:  # the caves of home are left as they were
+        lost = _open_pockets(world, tiles, lost, open_way)
+    if lost:
+        cut_off = _mask(lost)
+        if world.shallow:  # a pool stays a pool, but too deep to stand in
+            pools = cut_off & (tiles == world.shallow)
+            tiles[pools] = world.deep
+            cut_off &= ~pools
+        tiles[cut_off] = np.array([b.fill or b.solid for b in world.biomes], np.uint8)[biome[cut_off]]
+
+
+def _open_pockets(world: Nature, tiles: np.ndarray, lost: int, open_way) -> int:
+    """Open a way to each larger piece of dry land, such as the far bank of a river. Returns what is still lost."""
+    centre, small = _bit(_CENTRE, _CENTRE), 0
+    dry = _bits((world.safe[tiles] != 0) & (tiles != world.shallow))
+    while lost:
+        pocket = _flood(lost, lost & -lost)
+        lost &= ~pocket
+        if (pocket & dry).bit_count() < _ROOM:
+            small |= pocket
+            continue
+        rows, columns = np.nonzero(_mask(pocket & dry))
+        nearest = int(np.argmin(np.abs(rows - _CENTRE) + np.abs(columns - _CENTRE)))
+        open_way(int(columns[nearest]), int(rows[nearest]))
+        walkable = _bits(np.frombuffer(world.walk, np.uint8)[tiles])
+        lost = walkable & ~_flood(walkable, centre)
+        small &= lost
+        lost &= ~small
+    return small
 
 
 def _gates(key: int, cx: int, cy: int) -> list[tuple[int, int]]:
@@ -259,7 +334,9 @@ def _place_portal(world: Nature, tiles: np.ndarray, cx: int, cy: int) -> None:
         return
     rng = Rng(derive(world.key, "portal", cx, cy))
     if rng.below(PORTAL_CHANCE) == 0:
-        places = np.flatnonzero(world.safe[tiles])
+        safe = world.safe[tiles] != 0
+        dry = safe & (tiles != world.shallow)
+        places = np.flatnonzero(dry if dry.any() else safe)
         tiles.flat[places[rng.below(len(places))]] = PORTAL
 
 

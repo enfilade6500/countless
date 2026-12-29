@@ -17,7 +17,6 @@ from .rules import (
     PLAYER_DAMAGE,
     PLAYER_HP,
     QUIET_WAKING,
-    SIGHT,
     START,
 )
 from .state import DIRECTIONS, FLOOR, PLAYER_ID, PORTAL, WALL, Chunk, Creature, Player, World, cell_index
@@ -25,7 +24,7 @@ from .worlds import HOME, Nature, Species, destination, nature
 
 _SHIFT = CHUNK.bit_length() - 1
 _STEPS = tuple(DIRECTIONS.values())
-_SIGHT_SIDE = 2 * SIGHT + 1
+_BESIDE = tuple(dy * CHUNK + dx for dx, dy in _STEPS)  # the same, as places inside a chunk
 _CHASE_SIDE = 2 * CHASE_RANGE + 3  # one extra cell all round, always blocked
 _SUM_MASK = (1 << 256) - 1
 _WORLD = None  # stands for the world's own record where chunks are named by position
@@ -428,8 +427,14 @@ class Game:
 
     def sees(self, x: int, y: int) -> bool:
         """Whether the player can see that cell now."""
-        dx, dy = x - self.player.x + SIGHT, y - self.player.y + SIGHT
-        return 0 <= dx < _SIGHT_SIDE and 0 <= dy < _SIGHT_SIDE and self._visible[dy * _SIGHT_SIDE + dx] != 0
+        reach, side = self._reach, 2 * self._reach + 1
+        dx, dy = x - self.player.x + reach, y - self.player.y + reach
+        return 0 <= dx < side and 0 <= dy < side and self._visible[dy * side + dx] != 0
+
+    def in_sight(self) -> np.ndarray:
+        """The square around the player that sight can reach, 1 where it does. The player is in its middle."""
+        side = 2 * self._reach + 1
+        return np.frombuffer(self._visible, np.uint8).reshape(side, side)
 
     def window(self, layer: str, x: int, y: int, width: int, height: int) -> np.ndarray:
         """A copy of "tiles" or "seen" with (x, y) at its top left. Ungenerated cells are 0."""
@@ -477,12 +482,12 @@ class Game:
     def _notices(self, creature: Creature, species: Species) -> bool:
         if species.temper == "calm" and not creature.alert:
             return False  # only being attacked rouses it
-        distance = max(abs(creature.x - self.player.x), abs(creature.y - self.player.y))
-        # Once roused, it follows the player with its eyes as far as it can see.
-        if distance > (max(SIGHT, species.notices) if creature.alert else species.notices):
-            return False
+        near = max(abs(creature.x - self.player.x), abs(creature.y - self.player.y)) <= species.notices
+        if near and species.scent:
+            return True
         # Sight is symmetric: a creature sees the player when the player sees it.
-        return species.scent or self.sees(creature.x, creature.y)
+        # Once roused, it follows the player with its eyes as far as it can see.
+        return (near or creature.alert > 0) and self.sees(creature.x, creature.y)
 
     def _set_alert(self, creature: Creature, alert: int) -> None:
         if creature.alert != alert:
@@ -506,6 +511,12 @@ class Game:
 
     def _hunt_prey(self, creature: Creature, species: Species) -> bool:
         """Attack a creature beside it that it eats."""
+        i = cell_index(creature.x, creature.y)
+        if 0 < i % CHUNK < CHUNK - 1 and CHUNK <= i < CHUNK * (CHUNK - 1):
+            # Nearly always there is nothing there, and all cells beside it are in its own chunk.
+            near = self.chunks[creature.x >> _SHIFT, creature.y >> _SHIFT].creatures
+            if not any(i + step in near for step in _BESIDE):
+                return False
         for dx, dy in _STEPS:
             x, y = creature.x + dx, creature.y + dy
             other = self.creature_at(x, y)
@@ -743,17 +754,20 @@ class Game:
 
     def _look(self) -> None:
         """Work out what the player sees, and remember it."""
-        left, top = self.player.x - SIGHT, self.player.y - SIGHT
+        self._reach = reach = self.nature.sight - 1  # what is nearer than its sight
+        left, top, side = self.player.x - reach, self.player.y - reach, 2 * reach + 1
         visible = tcod.map.compute_fov(
-            self.nature.see[self.window("tiles", left, top, _SIGHT_SIDE, _SIGHT_SIDE)],
-            (SIGHT, SIGHT),
-            radius=self.nature.sight,
+            self.nature.see[self.window("tiles", left, top, side, side)],
+            (reach, reach),
+            radius=reach + 1,
             algorithm=tcod.constants.FOV_SYMMETRIC_SHADOWCAST,
         ).astype(np.uint8)
         self._visible = visible.tobytes()
-        for cx, cy, inside, outside in _overlaps(left, top, _SIGHT_SIDE, _SIGHT_SIDE):
-            self.chunks[cx, cy].seen_grid[inside] |= visible[outside]
-            self._dirty.add((cx, cy))
+        for cx, cy, inside, outside in _overlaps(left, top, side, side):
+            known, lit = self.chunks[cx, cy].seen_grid[inside], visible[outside]
+            if (lit > known).any():  # often there is nothing new to remember
+                known |= lit
+                self._dirty.add((cx, cy))
 
     # ---- fingerprint ---------------------------------------------------
 
@@ -784,7 +798,7 @@ class Game:
     def _reset_caches(self) -> None:
         self._active: dict[tuple[int, int], Chunk] = {}
         self._centre: tuple[int, int] | None = None
-        self._visible = b""
+        self._visible, self._reach = b"", 0
         self._distances: dict[bytes, list[int]] = {}  # by where a species can go
         self._sum = 0
         for world in self.worlds.values():
