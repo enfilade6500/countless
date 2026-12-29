@@ -427,9 +427,11 @@ class Game:
 
     def sees(self, x: int, y: int) -> bool:
         """Whether the player can see that cell now."""
-        reach, side = self._reach, 2 * self._reach + 1
-        dx, dy = x - self.player.x + reach, y - self.player.y + reach
-        return 0 <= dx < side and 0 <= dy < side and self._visible[dy * side + dx] != 0
+        reach, player = self._reach, self.player
+        dx, dy = x - player.x, y - player.y
+        if not (-reach <= dx <= reach and -reach <= dy <= reach):
+            return False
+        return self._visible[(dy + reach) * (2 * reach + 1) + dx + reach] != 0
 
     def in_sight(self) -> np.ndarray:
         """The square around the player that sight can reach, 1 where it does. The player is in its middle."""
@@ -764,10 +766,8 @@ class Game:
         ).astype(np.uint8)
         self._visible = visible.tobytes()
         for cx, cy, inside, outside in _overlaps(left, top, side, side):
-            known, lit = self.chunks[cx, cy].seen_grid[inside], visible[outside]
-            if (lit > known).any():  # often there is nothing new to remember
-                known |= lit
-                self._dirty.add((cx, cy))
+            self.chunks[cx, cy].seen_grid[inside] |= visible[outside]
+            self._dirty.add((cx, cy))
 
     # ---- fingerprint ---------------------------------------------------
 

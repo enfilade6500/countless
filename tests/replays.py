@@ -31,15 +31,15 @@ RECIPES = {
             200: [["hp", 5]],
         },
     },
-    # Six worlds by portal, with deaths and wakings, and ground that harms, mends and slows.
-    "portals": {"seed": 13, "bot": "explorer", "turns": 1500, "debug": {}},
-    # Out and back between worlds, fighting on the way.
+    # Seven worlds by portal, with deaths and wakings, water to wade, thorns, and herbs that mend.
+    "portals": {"seed": 7, "bot": "explorer", "turns": 1500, "debug": {}},
+    # Out and back between worlds of every climate, fighting on the way.
     "many_worlds": {
         "seed": 7, "bot": "walker", "turns": 900,
         "debug": {
-            **{turn: [["world", n]] for turn, n in ((100, 1), (200, 7), (300, 13), (400, 14), (500, 1), (600, 0),
-                                                     (700, 18), (800, 13))},
-            50: [["world", 60]],
+            **{turn: [["world", n]] for turn, n in ((100, 1), (200, 10), (300, 13), (400, 15), (500, 1), (600, 0),
+                                                     (700, 19), (800, 13))},
+            50: [["world", 12]],
         },
     },
 }
