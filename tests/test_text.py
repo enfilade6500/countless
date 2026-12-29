@@ -3,8 +3,9 @@ import json
 import pytest
 
 from game.agent.cli import main, play_plan
-from game.agent.view import describe_all, offset, parse_action, render
-from game.core import Game, IllegalAction, observe
+from game.agent.view import describe_all, describe_cell, look, offset, parse_action, render
+from game.core import Game, IllegalAction, examine, observe
+from game.core.rules import SIGHT
 from game.testkit.bots import WalkerBot
 
 
@@ -39,6 +40,54 @@ def test_the_view_holds_only_what_the_player_knows(world):
                 assert glyph == ("," if material.glyph == "." and letter.islower() else material.glyph)
         json.dumps(view)
         game.step(choose(view))
+
+
+@pytest.mark.parametrize("world", [0, 2, 3, 4])
+def test_examining_a_cell_tells_only_what_the_player_knows(world):
+    game, choose = Game(11), WalkerBot(11)
+    if world:
+        game.debug("world", world)
+    for _ in range(60):
+        game.step(choose(observe(game)))
+    view = observe(game)
+    before = json.dumps(view)
+    known = set()
+    for y in range(game.player.y - 25, game.player.y + 26):
+        for x in range(game.player.x - 25, game.player.x + 26):
+            found = examine(view, x, y)
+            assert (found["x"], found["y"], found["you"]) == (x, y, (x, y) == (game.player.x, game.player.y))
+            known.add(found["known"])
+            seen = game.window("seen", x, y, 1, 1)[0, 0]
+            if found["known"] == "unknown":  # or outside the view, which covers all that is in sight
+                assert found["material"] is found["creature"] is None and not game.sees(x, y)
+                assert describe_cell(found) == "You have not seen that place."
+                continue
+            assert seen and (found["known"] == "in sight") == game.sees(x, y)
+            assert found["material"]["name"] == game.nature.materials[game.tile(x, y)].name
+            there = game.creature_at(x, y) if game.sees(x, y) else None
+            assert (found["creature"] and found["creature"]["id"]) == (there and there.id)
+    assert known == {"unknown", "in sight", "remembered"} and json.dumps(view) == before
+    # What lies hidden makes no difference.
+    for chunk in game.chunks.values():
+        chunk.tiles_grid[chunk.seen_grid == 0] = 0
+    for c in game._active_creatures():
+        if not game.sees(c.x, c.y):
+            c.hp = 1
+    assert json.dumps(observe(game)) == before
+
+
+def test_the_view_covers_all_that_is_in_sight_and_a_smaller_one_is_cut_from_it():
+    for world in range(1, 12):
+        game = Game(11)
+        game.debug("world", world)
+        view, small = observe(game), observe(game, 7, 5)
+        reach = game.nature.sight - 1
+        assert reach < SIGHT
+        assert len(view["map"]["rows"]) >= 2 * reach + 1 and len(view["map"]["rows"][0]) >= 2 * reach + 1
+        dx, dy = small["map"]["left"] - view["map"]["left"], small["map"]["top"] - view["map"]["top"]
+        for layer in ("rows", "tiles"):
+            assert small["map"][layer] == [row[dx : dx + 7] for row in view["map"][layer][dy : dy + 5]]
+        assert small["materials"].items() <= view["materials"].items()
 
 
 def test_hidden_creatures_do_not_change_the_text():
@@ -166,6 +215,58 @@ def test_debug_from_the_command_line_takes_negative_numbers(cli):
     assert "x=-16 y=-16" in out
 
 
+def seen_cell(**more) -> dict:
+    ground = {"name": "nightoak", "glyph": "&", "walk": False, "see": False, "effect": None,
+              "look": "a tall tree with grey bark"}
+    found = {"x": 3, "y": 4, "known": "in sight", "material": ground, "creature": None, "you": False}
+    return {**found, "material": {**ground, **{k: v for k, v in more.items() if k in ground}},
+            **{k: v for k, v in more.items() if k not in ground}}
+
+
+def test_a_closer_look_in_words():
+    assert describe_cell(seen_cell()) == "Nightoak: a tall tree with grey bark. It is in the way."
+    assert describe_cell(seen_cell(see=True)).endswith("It is in the way, but one can see past it.")
+    assert describe_cell(seen_cell(walk=True)).endswith("One can walk into it, but not see through it.")
+    assert describe_cell(seen_cell(known="remembered")).endswith("You remember this; it is out of sight now.")
+    turf = {"name": "turf", "look": "turf with daisies", "walk": True, "see": True}
+    assert describe_cell(seen_cell(**turf, you=True)) == "You are standing here. Turf with daisies."
+    assert describe_cell(seen_cell(**turf, effect="mends")) == "Turf with daisies. You know that it mends."
+    assert describe_cell(seen_cell(**turf, effect="")) == "Turf with daisies."  # nothing learned worth telling
+    assert describe_cell(seen_cell(name="mud", look="", walk=True, see=True)) == "Mud."
+    wolf = {"look": "a grey wolf. It walks quickly", "hp": 3, "max_hp": 9, "mood": "hunting"}
+    told = describe_cell(seen_cell(**turf, creature=wolf))
+    assert told == "A grey wolf. It walks quickly. HP 3/9. It is hunting you. Turf with daisies."
+    assert "It is afraid of you." in describe_cell(seen_cell(creature={**wolf, "mood": "fleeing"}))
+    assert "It has not noticed you." in describe_cell(seen_cell(creature={**wolf, "mood": "unaware"}))
+
+
+def test_looking_by_position_and_by_direction():
+    game = Game(7)
+    game.debug("world", 3)
+    seen = observe(game)
+    assert look(seen, ["16", "16"]).startswith("x=16 y=16 (here): You are standing here. ")
+    assert look(seen, ["north-east", "2"]) == look(seen, ["18", "14"]) == look(seen, ["NE", "2"])
+    assert look(seen, ["500", "-500"]).endswith("You have not seen that place.")
+    assert "(3 west)" in look(seen, ["w", "3"])
+    for words in ([], ["3"], ["up", "3"], ["n", "x"], ["1", "2", "3"], ["a", "b"]):
+        with pytest.raises(IllegalAction, match="to look at a place"):
+            look(seen, words)
+
+
+def test_every_cell_of_many_worlds_can_be_told_in_sound_sentences():
+    told = set()
+    for world in range(1, 40):
+        game = Game(5)
+        game.debug("world", world)
+        view = observe(game)
+        for row in range(len(view["map"]["rows"])):
+            for column in range(len(view["map"]["rows"][0])):
+                told.add(describe_cell(examine(view, view["map"]["left"] + column, view["map"]["top"] + row)))
+    assert len(told) > 200
+    for text in told:
+        assert text[0].isupper() and text.endswith(".") and ".." not in text and "None" not in text, text
+
+
 def test_what_worlds_do_in_words():
     told = describe_all([
         {"type": "harm", "material": "moss", "element": "acid", "damage": 2},
@@ -191,6 +292,19 @@ def test_what_worlds_do_in_words():
         "The dust ox #6 is killed by something unseen.",
         "You die, killed by the moss.",
     ]
+
+
+def test_looking_from_the_command_line_takes_no_turn(cli, tmp_path):
+    cli("new", "--seed", "7")
+    cli("next")
+    before = (tmp_path / "run.json").read_text()
+    code, out, _ = cli("look", "16", "16")
+    assert code == 0 and out.startswith("x=16 y=16 (here): You are standing here.")
+    assert cli("look", "e", "1")[1].startswith("x=17 y=16 (1 east)")
+    assert cli("look", "-3", "-4")[0] == 0  # negative numbers are positions, not options
+    code, out, err = cli("look", "somewhere")
+    assert code == 1 and out == "" and "to look at a place" in err
+    assert (tmp_path / "run.json").read_text() == before
 
 
 def test_jumping_between_worlds_and_waking_up(cli):

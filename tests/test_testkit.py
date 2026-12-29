@@ -550,6 +550,52 @@ def test_the_explorer_keeps_off_ground_that_it_knows_to_harm():
         assert game.window("seen", 6, 6, 1, 1)[0, 0]
 
 
+def with_brush(game: Game, *cells) -> Game:
+    """The same with ground that slows."""
+    game = with_fire(game, *cells)
+    code = len(game.nature.materials) - 1
+    brush = Material("brush", ":", (0, 0, 0), slow=True, form="shrub")
+    game.nature = _finish(replace(game.nature, materials=(*game.nature.materials[:code], brush)))
+    return game
+
+
+@pytest.mark.parametrize("wide, through", [(2, True), (6, False)])
+def test_the_explorer_goes_round_slow_ground_if_that_is_quicker(wide, through):
+    # Brush fills the straight way. The way round costs two steps more.
+    row = "." * (wide + 2)
+    game = build(f"@{row}..\n.{'#' * wide}...\n{row}...", reveal=True)
+    with_brush(game, *((x, 0) for x in range(1, wide + 1)))
+    bot, code = BOTS["explorer"](1), len(game.nature.materials) - 1
+    game.world.learned = 1 << code
+    bot._learn(observe(game))
+    bot._remember(observe(game))
+    path = bot._path(observe(game), lambda cell, _: cell == (wide + 1, 0))
+    assert (sum(game.tile(*cell) == code for cell in path) > 0) == through
+
+
+def test_the_explorer_walks_round_what_is_rooted_instead_of_running_from_it():
+    row = "." * 26
+    game = build("\n".join([row] * 5 + ["@.....G" + "." * 19] + [row] * 5), legend={"G": {"kind": "goblin"}})
+    vine = replace(game.nature.species["goblin"], movement="stays", reach=2, notices=15, hp=60, memory=30)
+    game.nature = _finish(replace(game.nature, species={"goblin": vine}))
+    creature = game._active_creatures()[0]
+    creature.hp, creature.alert = 60, 5
+    step_with("resident", game, 60)
+    assert game.window("seen", 25, 5, 1, 1)[0, 0]  # it has seen what lies beyond
+    assert game.player.alive and game.player.x > 8
+
+
+def test_the_explorer_covers_ground_in_every_climate():
+    """Woods, thorns and brush neither stop it nor make it dither."""
+    numbers = {}
+    for number in range(1, 80):
+        numbers.setdefault(nature(2, number).climate, number)
+    assert len(numbers) == 7
+    for climate, number in numbers.items():
+        result = play(Job(2, "resident", 400, world=number, waking=True, checking=False))
+        assert result.failure is None and result.chunks >= 4, (climate, number, result)
+
+
 def test_the_explorer_crosses_harm_when_there_is_no_other_way_but_not_when_weak():
     game = with_fire(build("@..........\n###########"), (4, 0), (5, 0))
     game.world.learned = 1 << 3
@@ -592,7 +638,7 @@ def test_the_explorer_learns_how_dangerous_a_kind_is():
 
 
 def test_the_explorer_takes_a_portal_after_a_while_and_not_the_one_it_came_by():
-    game, bot = Game(3), BOTS["explorer"](3)
+    game, bot = Game(1), BOTS["explorer"](1)  # a seed without a creature that kills in one blow
     entered, arrived = [], {0: 0}
     for _ in range(1500):
         game.debug("hp", 20)  # nothing may stop it
@@ -775,7 +821,9 @@ def test_a_worker_that_dies_costs_only_its_own_game(tmp_path):
 
 def test_a_game_goes_on_after_a_death_only_if_asked(tmp_path):
     options = {"turns": 600, "world": 1, "folder": tmp_path}
-    ended, went_on = play(Job(21, "walker", **options)), play(Job(21, "walker", waking=True, **options))
+    # A seed on which it dies early enough to die again.
+    seed = next(seed for seed in range(1, 40) if play(Job(seed, "walker", **options)).turns < 200)
+    ended, went_on = play(Job(seed, "walker", **options)), play(Job(seed, "walker", waking=True, **options))
     assert not ended.alive and ended.deaths == 1 and ended.turns == ended.first_death == ended.lifespan < 600
     assert went_on.deaths > 1 and went_on.turns >= 600
     assert went_on.first_death == went_on.lifespan == ended.first_death
@@ -847,7 +895,9 @@ def test_the_survey_points_out_what_looks_like_a_mistake():
     assert len(found) == 9 and "homeless: dun wolf" in found and "only 9 dry cells around the gate" in found
     assert "ODD: " in line(replace(bad, odd=found))
     assert _oddities(entry, 0.5, {"pale eel"}, ("pale eel",)) == []
-    assert "4 Mumoxath: warm, sight 15" in line(entry) and "Shale badlands" in line(entry)
+    world = nature(7, 4)
+    assert f"4 {world.name}: {world.climate}, sight {world.sight}," in line(entry)
+    assert all(b.name in line(entry) for b in world.biomes)
 
 
 def test_the_room_around_the_gate():
