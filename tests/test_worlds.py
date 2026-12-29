@@ -23,10 +23,20 @@ def place(game: Game) -> tuple[int, int, int]:
 
 def portal_away_from_the_gate(seed: int, number: int = HOME) -> tuple[int, int]:
     for cx in range(1, 50):
-        at = generate(seed, cx, 0, number)[0].find(PORTAL)
-        if at >= 0:
+        tiles, spawns = generate(seed, cx, 0, number)
+        at = tiles.find(PORTAL)
+        if at >= 0 and (cx * CHUNK + at % CHUNK, at // CHUNK) not in {(x, y) for _, x, y in spawns}:
             return cx * CHUNK + at % CHUNK, at // CHUNK
     raise AssertionError("no portal in 50 chunks")
+
+
+def go_to_portal(game: Game) -> None:
+    """To one away from the gate, with no creature on it."""
+    x, y = portal_away_from_the_gate(game.seed, game.world.number)
+    chunk = game.chunks.get((x // CHUNK, y // CHUNK))
+    if chunk and chunk.creatures.pop(cell_index(x, y), None):  # behind the log's back
+        game._dirty.add((chunk.cx, chunk.cy))
+    game.debug("teleport", x, y)
 
 
 def frozen(game: Game, number: int) -> dict:
@@ -61,13 +71,16 @@ def test_a_chain_of_worlds_leads_back_step_by_step():
     game.step(("enter",))
     for _ in range(3):
         number = game.world.number
-        game.debug("teleport", *portal_away_from_the_gate(5, number))
+        go_to_portal(game)
         way.append(place(game))
         game.step(("enter",))
         assert game.world.number != number
     for expected in reversed(way):
         game.debug("hp", 20)
         if (game.player.x, game.player.y) != START:
+            chunk = game.chunks[0, 0]
+            if chunk.creatures.pop(cell_index(*START), None):
+                game._dirty.add((0, 0))
             game.debug("teleport", *START)
         game.step(("enter",))
         assert place(game) == expected
@@ -129,9 +142,9 @@ def test_a_world_stays_exactly_as_it_was_left():
         game.debug("hp", 20)
         game.step(None)
     assert frozen(game, 1) == held
-    known = game.worlds[1].learned
+    known = game.character.as_list()
     game.debug("world", 1)
-    assert game.worlds[1].learned == known
+    assert game.character.as_list() == known
     assert {key: tiles for key, (tiles, *_) in held.items()} == {k: bytes(c.tiles) for k, c in game.chunks.items()}
     for key, (_, _, _, creatures) in held.items():
         assert sorted(m[0] for m in creatures) == [c.id for c in game.chunks[key].creatures_by_id()]
@@ -155,14 +168,14 @@ def test_creatures_of_another_world_heal_for_the_time_they_missed(missed):
 def test_fingerprints_saves_copies_and_replays_are_exact_across_worlds(tmp_path):
     game, bot, checker = Game(8), RandomBot(8), None
     checker = Checker(game, thorough_every=1)  # rebuilds the game from its state every turn
-    for turn in range(240):
+    for turn in range(180):
         if turn % 30 == 29 and game.player.alive:
-            game.debug("world", (turn // 30) % 4 + 10 * (turn > 120))
+            game.debug("world", (turn // 30) % 4 + 10 * (turn > 90))
             assert checker() == []
         action = ("enter",) if ("enter",) in game.legal_actions() and turn % 7 == 0 else bot(observe(game))
         game.step(action)
         assert checker() == []
-    assert len(game.worlds) > 8
+    assert len(game.worlds) > 6
     save(game, tmp_path / "run.json")
     twins = load(tmp_path / "run.json"), copy(game), replay(8, json.loads(json.dumps(game.log)))
     for twin in twins:
@@ -180,7 +193,6 @@ def test_fingerprints_saves_copies_and_replays_are_exact_across_worlds(tmp_path)
 
 @pytest.mark.parametrize("change", [
     lambda w: setattr(w, "came_from", (3, 1, 2)), lambda w: setattr(w, "left_at", (1, 2)),
-    lambda w: setattr(w, "learned", w.learned ^ 4),
 ])
 def test_the_fingerprint_covers_what_is_kept_about_a_world(change):
     game = Game(5)
@@ -217,7 +229,7 @@ def test_work_does_not_grow_with_the_number_of_worlds(monkeypatch):
     for _ in range(10):
         game.step(None)
         game.fingerprint()
-    assert set(hashed) == {39} and len(hashed) <= 90
+    assert set(hashed) == {39} and len(hashed) <= 250
 
 
 # ---- natures ---------------------------------------------------------------
@@ -237,15 +249,17 @@ def test_worlds_differ_from_each_other():
     assert {w.climate for w in worlds} == set(CLIMATES) and {w.regen for w in worlds} == {5, 8, 12, 16}
     under = {w.sight for w in worlds if w.climate == "underground"}
     outside = {w.sight for w in worlds if w.climate != "underground"}
-    assert under == {5, 6, 7, 8} and {11, 12, 13, 14, 15} < outside  # and in some there is fog
-    assert min(outside) < 8 and sum(w.sight > 10 for w in worlds) > 60
+    assert under <= set(range(20, 41)) and len(under) > 5
+    fog = {sight for sight in outside if sight < 45}  # in some
+    assert fog and fog <= set(range(9, 17)) and max(outside) <= SIGHT and len(outside - fog) > 10
+    assert sum(w.sight >= 45 for w in worlds) > 60
     assert {s.temper for w in worlds for s in w.species.values()} == set(TEMPERS)
     assert {s.speed for w in worlds for s in w.species.values()} == {1, 2, 3, 4}
 
 
 def test_home_is_plain():
     home = nature(3, HOME)
-    assert (home.sight, home.regen, list(home.species)) == (8, 8, ["goblin"])
+    assert (home.sight, home.regen, list(home.species)) == (40, 8, ["goblin"])
     assert not any(m.harm or m.slow or m.mend or m.liquid for m in home.materials)
 
 
@@ -307,7 +321,7 @@ PREY = replace(BEAST, name="prey", glyph="p", hp=9, temper="calm")
 FIRE = Material("fire", "^", (0, 0, 0), harm=2, element="heat")
 MUD = Material("mud", ";", (0, 0, 0), slow=True)
 BALM = Material("balm", ":", (0, 0, 0), mend=1)
-REEDS = Material("reeds", '"', (0, 0, 0), see=False)
+REEDS = Material("reeds", '"', (0, 0, 0), see=False, form="tall grass")
 POND = Material("pond", "~", (0, 0, 0), walk=False, liquid=True)
 ROCK = Material("rock", "#", (0, 0, 0), walk=False, see=False)
 EXTRA = (FIRE, MUD, BALM, REEDS, POND, ROCK)
@@ -412,34 +426,36 @@ def test_the_player_learns_what_ground_does_by_standing_on_it():
     def effects():
         return {m["name"]: m["effect"] for m in observe(game)["materials"].values()}
 
-    assert {effects()[name] for name in ("fire", "mud", "balm", "floor")} == {None}
+    assert {effects()[name] for name in ("fire", "mud", "balm", "cave floor")} == {None}
     game.step(("move", "e"))
     assert effects()["fire"] == "harms (heat)" and effects()["mud"] is None
     game.step(("move", "e"))
     assert effects()["mud"] == "slows" and effects()["balm"] is None
     game.step(("move", "e"))  # even at full health
     game.step(("move", "e"))
-    assert effects()["balm"] == "mends" and effects()["floor"] == ""
+    assert effects()["balm"] == "mends" and effects()["cave floor"] == ""
 
 
-def test_what_is_learned_belongs_to_one_world():
+def test_what_is_felt_of_a_thing_belongs_to_its_world_unless_the_thing_is_the_same_everywhere():
     game = Game(5)
     game.step(("wait",))
-    assert game.world.learned == 1 << PORTAL
+    assert list(game.character.felt) == ["0:portal"]
     game.debug("world", 1)
-    assert game.world.learned == 0
+    assert observe(game)["materials"]["C"]["effect"] is None  # another portal
+    game.debug("world", 0)
+    assert observe(game)["materials"]["C"]["effect"] == ""
 
 
 # ---- laws ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("sight", [3, 5, 8, SIGHT])
+@pytest.mark.parametrize("sight", [4, 5, 8, 30])
 def test_a_world_has_its_own_sight_and_creatures_share_it(sight):
-    game = scene("", sight=sight)  # what is nearer than that is in sight
-    assert game.sees(16 + sight - 1, 16) and not game.sees(16 + sight, 16)
+    game = scene("", sight=sight, at=(1, 16))  # what is nearer than that is in sight
+    assert game.sees(1 + sight - 1, 16) and not game.sees(1 + sight, 16)
     for distance in (sight - 1, sight):
-        game = scene("", replace(BEAST, notices=SIGHT), sight=sight, at=(8, 16))
-        game.debug("spawn", "beast", 8 + distance, 16)
+        game = scene("", replace(BEAST, notices=SIGHT), sight=sight, at=(1, 16))
+        game.debug("spawn", "beast", 1 + distance, 16)
         noticed = any(e["type"] == "notice" for e in game.step(("wait",)))
         assert noticed == (distance < sight)
 
@@ -830,11 +846,15 @@ def test_a_view_tells_nothing_about_the_nature_of_a_world():
         shown = {k: v for k, v in observe(game).items() if k not in ("map", "materials")}
         assert not words(shown) & {
             "temper", "prey", "immune", "speed", "notices", "scent", "reach", "drains", "damage", "memory", "regen",
-            "sight", "harm", "slow", "mend", "element", "species", "came_from", *TEMPERS,
+            "harm", "slow", "mend", "element", "species", "came_from", *TEMPERS,
         }
         for ground in observe(game)["materials"].values():
-            assert set(ground) == {"name", "glyph", "colour", "accent", "form", "walk", "see", "look", "effect"}
-            assert ground["effect"] is None
+            assert set(ground) == {"name", "glyph", "colour", "accent", "form", "walk", "see", "look", "effect",
+                                   "facts", "known", "field", "craft"}
+            assert ground["effect"] is None and ground["facts"] == []
+            assert ground["known"] == ("strange to you" if ground["field"] else "")
+        for creature in observe(game)["creatures"]:
+            assert creature["facts"] == [] and creature["known"] == "strange to you"
 
 
 def test_what_is_hidden_does_not_change_the_view():

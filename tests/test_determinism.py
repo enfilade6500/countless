@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from game.core import Game, copy, load, observe, replay, save
+from game.core import Game, copy, doing, load, observe, replay, save
 from game.core.lands import CLIMATES
 from game.core.replay import apply, checkpoints
 from game.core.save import BadSave, from_dict, to_dict
@@ -104,10 +104,46 @@ def _change_events(g):
     g.last_events.append({"type": "x"})
 
 
+def _change_pile(g):
+    g.chunks[0, 0].piles[5] = {"0:1": 1}
+
+
+def _change_pack(g):
+    g.character.pack["0:1"] = 1
+
+
+def _change_background(g):
+    g.character.background = "hunter"
+
+
+def _change_stat(g):
+    g.character.stats["wits"] += 1
+
+
+def _change_effort(g):
+    g.character.effort["wits"] += 1
+
+
+def _change_practice(g):
+    g.character.practice["botany"] = 1
+
+
+def _change_met(g):
+    g.character.met["granite"] = 1
+
+
+def _change_felt(g):
+    g.character.felt["granite"] = 1
+
+
+def _change_work(g):
+    g.character.work = (0, 5, 5, 3)
 
 
 @pytest.mark.parametrize("change", [
     _change_player, _change_rng, _change_tile, _change_seen, _change_frozen, _change_events,
+    _change_pile, _change_pack, _change_background, _change_stat, _change_effort, _change_practice, _change_met,
+    _change_felt, _change_work,
 ])
 def test_the_fingerprint_notices_a_change(change):
     game = Game(4)
@@ -131,7 +167,7 @@ def test_fingerprint_work_does_not_grow_with_the_world(monkeypatch):
     for _ in range(20):
         game.step(None)
         game.fingerprint()
-    assert len(hashed) <= 20 * 9
+    assert len(hashed) <= 20 * 25
 
 
 def test_a_loaded_run_continues_exactly_like_the_original(tmp_path):
@@ -197,18 +233,24 @@ def test_regression_replay(name):
 
 
 def test_the_recordings_cover_what_the_rules_can_do():
-    happened, elements, worlds, two_turns = set(), set(), set(), False
+    happened, elements, worlds, verbs, two_turns = set(), set(), set(), set(), False
     for name in RECIPES:
         stored = read(name)
         game = Game(stored["seed"])
         for entry in stored["log"]:
             before = game.turn
             events = apply(game, entry)
+            if entry and entry[0] not in ("debug", "begin"):
+                verbs.add(entry[0])
             happened |= {e["type"] for e in events}
             elements |= {e["element"] for e in events if e["type"] == "harm"}
             two_turns |= game.turn == before + 2
         worlds |= {(game.seed, number) for number in game.worlds}
-    assert happened == {"move", "attack", "notice", "death", "travel", "respawn", "harm", "mend", "debug"}
+    assert happened == {
+        "move", "attack", "notice", "death", "travel", "respawn", "harm", "mend", "debug", "begin",
+        "work", "gather", "take", "drop", "eat", "study", "skill", "stat",
+    }
+    assert verbs == {"wait", "move", "attack", "enter", "respawn", *doing.VERBS}
     assert len(worlds) > 10 and two_turns and "thorns" in elements and len(elements) > 1
     climates = {nature(seed, number).climate for seed, number in worlds}
     assert climates == set(CLIMATES)  # home counts as underground

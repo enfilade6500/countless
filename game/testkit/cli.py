@@ -3,6 +3,7 @@
 python -m game.testkit run --bot random --games 200   play whole games, checking every turn
 python -m game.testkit scenario FILE                  play a situation drawn in a file
 python -m game.testkit survey --seed 7 --worlds 30    what worlds are like, and how hard
+python -m game.testkit growth --bot forager           how skills and base stats come along, by background
 python -m game.testkit world --seed 7                 let the world run by itself
 python -m game.testkit check --save FILE              check a save, or show a failure again
 python -m game.testkit bench                          turns per second
@@ -18,13 +19,13 @@ import sys
 from pathlib import Path
 from time import perf_counter
 
-from game.core import BadSave, IllegalAction, load, replay, save
+from game.core import BACKGROUNDS, BadSave, IllegalAction, load, replay, save
 
 from . import bench, failures, survey
 from .batch import FAILURE_FOLDER, RANDOM, Job, play, run_batch, write_json
 from .bots import BOTS
 from .checker import check
-from .report import summary, table, world_summary
+from .report import growth, summary, table, world_summary
 from .scenario import BadScenario, build, read_file
 
 
@@ -65,7 +66,18 @@ def _parser() -> argparse.ArgumentParser:
                      help='start in this world; "random" gives each game one of its own (default: home)')
     run.add_argument("--waking", action="store_true",
                      help="play on after a death; normally the first death ends a game")
+    run.add_argument("--background", choices=[*BACKGROUNDS, RANDOM], help="who the player was (default: nobody)")
     run.set_defaults(run=_run)
+
+    growing = commands.add_parser("growth", help="skills and base stats after so many turns, by background")
+    growing.add_argument("--bot", choices=BOTS, default="forager")
+    growing.add_argument("--games", type=_count, default=10, help="for each background (default 10)")
+    growing.add_argument("--marks", type=_count, nargs="+", default=[500, 1000, 2000, 5000], metavar="TURN")
+    growing.add_argument("--background", choices=BACKGROUNDS, help="only this one")
+    growing.add_argument("--seed", type=int, default=1)
+    growing.add_argument("--world", type=_world_number, default=RANDOM, metavar="N", help="(default random)")
+    growing.add_argument("--workers", type=_count, default=os.cpu_count() or 1)
+    growing.set_defaults(run=_growth)
 
     surveying = commands.add_parser("survey", help="two lines for each of many worlds; reveals everything")
     surveying.add_argument("--seed", type=int, default=1, help="the run whose worlds they are (default 1)")
@@ -141,7 +153,8 @@ def _play_batch(args, title: str, defaults: dict, setup: dict | None = None) -> 
     )
     start = perf_counter()
     results = run_batch(bot, games, turns, seed, args.workers, setup, not args.no_check, folder=args.failures,
-                        world=getattr(args, "world", None), waking=getattr(args, "waking", False))
+                        world=getattr(args, "world", None), waking=getattr(args, "waking", False),
+                        background=getattr(args, "background", None))
     elapsed = perf_counter() - start
     checked = "not checked" if args.no_check else "checked every turn"
     seeds = f"seeds {seed} to {seed + games - 1}" if games > 1 else f"seed {seed}"
@@ -165,6 +178,20 @@ def _world(args) -> int:
     print(f"The world of seed {args.seed}, nobody acting, checked every turn")
     print(world_summary(result))
     return 1 if result.failure else 0
+
+
+def _growth(args) -> int:
+    marks = tuple(sorted(set(args.marks)))
+    start = perf_counter()
+    groups = {
+        name: run_batch(args.bot, args.games, marks[-1], args.seed, args.workers, checking=False,
+                        world=args.world, waking=True, background=name, marks=marks)
+        for name in ([args.background] if args.background else BACKGROUNDS)
+    }
+    print(f"{args.games} x {args.bot} bot for each background, playing on after a death")
+    print(growth(groups))
+    print(f"Took {perf_counter() - start:.1f} s")
+    return 1 if any(r.failure for results in groups.values() for r in results) else 0
 
 
 def _survey(args) -> int:

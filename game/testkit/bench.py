@@ -46,7 +46,7 @@ def play(seed: int, log: list, fingerprint_every: int = 0, look: bool = False) -
 
 
 def generated(worlds) -> float:
-    """Chunks made per second. Crossing into a new chunk makes three of them."""
+    """Chunks made per second. Crossing into a new chunk makes five of them."""
     start, count = perf_counter(), 0
     for world in worlds:
         for cx in range(-3, 4):

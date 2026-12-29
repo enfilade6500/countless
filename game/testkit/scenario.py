@@ -25,7 +25,7 @@ from game.core.rules import CHUNK, KINDS
 LARGEST = CHUNK * 2 - 1  # with its border, this still lies in the chunks active at the start
 GLYPHS = {kind[0]: {"kind": kind} for kind in sorted(KINDS)}
 
-SETUP_KEYS = {"map", "hp", "legend", "reveal"}
+SETUP_KEYS = {"map", "hp", "legend", "reveal", "background"}
 RUN_KEYS = {"bot", "seed", "games", "turns"}
 
 
@@ -34,7 +34,7 @@ class BadScenario(ValueError):
 
 
 def build(map: str, seed: int = 1, hp: int | None = None, legend: dict | None = None,
-          reveal: bool = False) -> Game:
+          reveal: bool = False, background: str | None = None) -> Game:
     """A game that holds what the map shows and nothing else.
 
     A wall is drawn around the map, and the creatures generated nearby are
@@ -42,10 +42,12 @@ def build(map: str, seed: int = 1, hp: int | None = None, legend: dict | None = 
     chunk: no other chunk is ever generated, frozen or thawed while it runs.
 
     `legend` gives further letters a creature: its kind, and if wanted its hp and
-    alert. `reveal` lets the player know the whole map from the start.
+    alert. `reveal` lets the player know the whole map from the start. `background` is who the player was.
     """
     rows, (px, py), creatures = _read_map(map, {**GLYPHS, **(legend or {})})
     game = Game(seed)
+    if background:
+        game.begin(background)
     for creature in game._active_creatures():
         game.debug("remove", creature.x, creature.y)
     # The player moves first, because a wall cannot be drawn where it stands.

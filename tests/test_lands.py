@@ -146,7 +146,7 @@ def test_what_grows_suits_the_climate():
     for number in range(400):
         world = nature(SEED, number)
         found[world.climate] |= {m.form for m in world.materials if m.form in PLANTS}
-        rocks = {m.name for m in world.materials if m.form == "rock"} - {"wall"} - STRANGE_ROCKS.keys()
+        rocks = {m.name for m in world.materials if m.form == "rock"} - {"cave rock"} - STRANGE_ROCKS.keys()
         if world.climate == "volcanic":
             assert rocks <= set(VOLCANIC)
         cold = {"snow", "deep snow", "ice", "frozen soil", "needle litter"} & {m.name for m in world.materials}
@@ -478,7 +478,7 @@ def test_a_field_is_what_its_formula_says():
     """Worked out cell by cell in plain Python, to compare with the arrays."""
     def height(step, x, y):
         cx, cy = x // CHUNK, y // CHUNK
-        return int(module._heights(3, "x", step, cx, cy)[y % CHUNK // step][x % CHUNK // step])
+        return int(module._heights(3, ("x",), step, cx, cy)[0][y % CHUNK // step][x % CHUNK // step])
 
     for step in (4, 8, 16, 32):
         for x, y in ((0, 0), (31, 31), (-1, 40), (77, -13), (-64, -33)):
