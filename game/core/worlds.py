@@ -81,7 +81,7 @@ class Nature:
     number: int
     name: str
     key: int  # every random choice about this world starts from it
-    sight: int  # how far one can see
+    sight: int  # what is nearer than this can be seen
     regen: int  # turns in which the player heals one point; 0 for never
     materials: tuple[Material, ...]
     biomes: tuple[Biome, ...]
@@ -91,6 +91,7 @@ class Nature:
     deep: int = 0
     # Lookup tables by tile code, made from the materials.
     walk: bytes = field(default=b"", repr=False)
+    slow: bytes = field(default=b"", repr=False)  # empty if nothing slows
     see: np.ndarray = field(default=None, repr=False)
     safe: np.ndarray = field(default=None, repr=False)  # walkable and harmless
 
@@ -115,6 +116,7 @@ def _finish(world: Nature) -> Nature:
         species[s.name] = replace(s, enters=bytes(_enters(s, m) for m in materials).ljust(256, b"\0"))
     return replace(
         world, species=species, walk=walk,
+        slow=bytes(m.slow for m in materials).ljust(256, b"\0") if any(m.slow for m in materials) else b"",
         see=np.frombuffer(bytes(m.see for m in materials).ljust(256, b"\0"), np.uint8),
         safe=np.frombuffer(bytes(m.walk and not m.harm for m in materials).ljust(256, b"\0"), np.uint8),
     )
@@ -178,7 +180,7 @@ _CLEAR_SOLIDS = ("crystal", "clear ice", "green glass", "amber")
 _TREES = ("pines", "bone trees", "giant mushrooms", "coral trees", "iron thorns", "wax trees", "weeping trees",
           "stone pillars", "ribs", "cactus")
 _GROUNDS = ("soil", "sand", "grey dust", "cracked clay", "grass", "black gravel", "snow", "tiles", "peat", "shale",
-            "ochre earth", "ash")
+            "ochre earth", "cinders")
 _BIOME_WORDS = ("Quiet", "Hollow", "Drowned", "Pale", "Burning", "Broken", "Humming", "Endless", "Crooked", "Glass",
                 "Rusted", "Silver", "Forgotten", "Blind", "Sunken", "Painted", "Thirsty", "Dreaming", "Split",
                 "Velvet", "Bitter", "Shivering")

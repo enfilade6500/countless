@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -11,13 +12,15 @@ import pytest
 import game.core.game as core
 from game.core import Game, IllegalAction, copy, load, observe, replay
 from game.core.rules import CHUNK
-from game.core.state import FLOOR, WALL, cell_index
+from game.core.state import FLOOR, PORTAL, WALL, Creature, cell_index
+from game.core.worlds import Material, _finish, nature
 from game.testkit import BOTS, Checker, build, check, run_batch, summary
 from game.testkit.batch import Job, Result, play
 from game.testkit.checker import check_terrain
 from game.testkit.cli import main
 from game.testkit.report import quartiles
 from game.testkit.scenario import BadScenario, read_file
+from game.testkit.survey import in_short, survey
 
 ROOT = Path(__file__).parent.parent
 SCENARIOS = sorted((ROOT / "scenarios").glob("*.toml"))
@@ -69,7 +72,8 @@ def _extra_active(g):
 
 
 BROKEN = {
-    "in a wall": (lambda g: g.chunks[0, 0].tiles.__setitem__(cell_index(3, 0), WALL), "inside a wall"),
+    "in a wall": (lambda g: g.chunks[0, 0].tiles.__setitem__(cell_index(3, 0), WALL),
+                  "is in wall, where it cannot go"),
     "wrong cell": (_move_cell, "under the wrong cell"),
     "wrong chunk": (_wrong_chunk, "stored in chunk (1, 0)"),
     "on the player": (_onto_player, "the player shares (41, 5) with goblin"),
@@ -82,7 +86,7 @@ BROKEN = {
     "number from the future": (lambda g: setattr(goblin(g), "id", g.next_id), "never given out"),
     "the player's number": (lambda g: setattr(goblin(g), "id", 0), "never given out"),
     "player in a wall": (lambda g: g.chunks[1, 0].tiles.__setitem__(cell_index(41, 5), WALL),
-                         "the player is inside a wall"),
+                         "the player is inside wall at (41, 5)"),
     "player too healthy": (lambda g: setattr(g.player, "hp", 21), "the player has 21 of 20"),
     "player below zero": (lambda g: setattr(g.player, "hp", -1), "the player has -1 of 20"),
     "near but frozen": (lambda g: setattr(g.chunks[0, 0], "frozen_at", 1), "near the player but frozen"),
@@ -103,6 +107,95 @@ def test_each_kind_of_damage_is_reported(name):
     assert any(message in problem for problem in check(game)), check(game)
 
 
+def _spawn_elsewhere(g, **change):
+    chunk = g.worlds[3].chunks[0, 0]
+    x, y = 16, 16
+    creature = Creature(g.next_id, "goblin", x, y, 6)
+    g.next_id += 1
+    for name, value in change.items():
+        setattr(creature, name, value)
+    chunk.creatures[cell_index(x, y)] = creature
+
+
+BROKEN_ELSEWHERE = {
+    "not frozen": (lambda g: setattr(g.worlds[3].chunks[0, 0], "frozen_at", None),
+                   "in world 3: chunk (0, 0) is not frozen"),
+    "frozen in the future": (lambda g: setattr(g.worlds[3].chunks[0, 0], "frozen_at", 50), "froze at turn 50"),
+    "a creature that is not from there": (lambda g: _spawn_elsewhere(g, kind="elf"), "unknown kind"),
+    "too healthy": (lambda g: _spawn_elsewhere(g, hp=7), "in world 3: goblin #"),
+    "the same number in two worlds": (lambda g: _spawn_elsewhere(g, id=goblin(g).id), "same number as"),
+    "in the wrong ground": (lambda g: _spawn_elsewhere(g) or g.worlds[3].chunks[0, 0].tiles.__setitem__(
+        cell_index(16, 16), WALL), "is in wall, where it cannot go"),
+    "no such tile": (lambda g: g.worlds[3].chunks[0, 0].tiles.__setitem__(5, 99), "tile 99, which means nothing"),
+    "changed while away": (lambda g: g.worlds[3].chunks[0, 0].seen.__setitem__(5, 1),
+                           "in world 3: chunk (0, 0) changed while the player was away"),
+    "its record changed": (lambda g: setattr(g.worlds[3], "learned", 3), "its record changed"),
+    "never left": (lambda g: setattr(g.worlds[3], "left_at", None), "world 3 was left, but not from anywhere"),
+    "left from nowhere": (lambda g: setattr(g.worlds[3], "left_at", (9999, 0)), "where nobody can stand"),
+    "entered from nowhere": (lambda g: setattr(g.worlds[3], "came_from", (8, 1, 1)), "where the player never was"),
+    "knows too much": (lambda g: setattr(g.worlds[3], "learned", 1 << 40), "a material that it does not have"),
+    "wrong number": (lambda g: setattr(g.worlds[3], "number", 4), "stored under another number"),
+}
+
+
+@pytest.mark.parametrize("name", BROKEN_ELSEWHERE)
+def test_damage_in_another_world_is_reported_by_the_thorough_check(name):
+    damage, message = BROKEN_ELSEWHERE[name]
+    game = build("@..g")
+    game.debug("world", 3)
+    game.debug("world", 0)
+    assert check(game, thorough=True) == []
+    damage(game)
+    assert check(game) == []
+    assert any(message in problem for problem in check(game, thorough=True)), check(game, thorough=True)
+
+
+@pytest.mark.parametrize("damage, message", [
+    (lambda g: setattr(g.world, "learned", 1 << 40), "a material that it does not have"),
+    (lambda g: setattr(g.world, "came_from", (0, 9999, 0)), "where the player never was"),
+    (lambda g: setattr(g, "chunks", {**g.chunks}), "are not those of world 3"),
+    (lambda g: setattr(g, "nature", g.nature.__class__(**{**vars(g.nature), "number": 4})), "not those of world 3"),
+])
+def test_a_broken_record_of_this_world_is_reported_at_once(damage, message):
+    game = Game(1)
+    game.debug("world", 3)
+    assert check(game) == []
+    damage(game)
+    assert any(message in problem for problem in check(game)), check(game)
+
+
+def test_a_way_that_only_leads_through_harm_is_reported():
+    number = next(n for n in range(1, 50) if any(m.harm and m.walk for m in nature(1, n).materials))
+    game = Game(1)
+    game.debug("world", number)
+    assert all(check_terrain(game, key, set(game.chunks) - {key}) == [] for key in game.chunks)
+    fire = next(i for i, m in enumerate(game.nature.materials) if m.harm and m.walk)
+    game.chunks[0, 0].tiles_grid[14:19, 14:19] = fire
+    game.chunks[0, 0].tiles_grid[16, 16] = PORTAL
+    problems = check_terrain(game, (0, 0), set())
+    assert len(problems) == 4 and all("no harmless way leads from the gate" in p for p in problems)
+
+
+def test_a_change_to_the_record_of_a_world_that_marks_nothing_is_reported():
+    game = Game(1)
+    checker = Checker(game, thorough_every=0)
+    assert checker() == []
+    game.step(None)
+    checker()
+    game.world.learned |= 2
+    assert checker() == ["the record of world 0 changed without being marked in _dirty"]
+
+
+def test_the_thorough_check_is_not_skipped_by_steps_of_two_turns():
+    game = Game(1)
+    checker, seen = Checker(game, thorough_every=10), []
+    for turn in (0, 9, 11, 12, 19, 21, 30, 31):
+        game.turn = turn
+        checker()
+        seen.append(checker.thorough)
+    assert seen == [True, False, True, False, False, True, True, False]
+
+
 def test_damage_far_away_is_left_to_the_thorough_check():
     game = scene()
     game.debug("teleport", *next(
@@ -117,12 +210,12 @@ def test_damage_far_away_is_left_to_the_thorough_check():
 @pytest.mark.parametrize("damage, message", [
     (lambda g: g.chunks[0, 0].seen.__setitem__(700, 1), "the fingerprint is stale"),
     (lambda g: setattr(g, "_visible", bytes(len(g._visible))), "what the player sees is stale"),
-    (lambda g: setattr(g, "_distances", [0] * len(g._distances)), "the distance map is stale"),
+    (lambda g: g._distances.update(dict.fromkeys(g._distances, [0])), "the distance map is stale"),
 ])
 def test_stale_caches_are_reported(damage, message):
     game = scene()
     game.fingerprint()
-    game._distances_to_player()
+    game._distances_to_player(game.nature.species["goblin"].enters)
     assert check(game, thorough=True) == []
     damage(game)
     assert check(game) == []
@@ -136,6 +229,7 @@ def test_a_creature_that_vanishes_is_reported_but_dying_and_freezing_are_fine():
     game.step(None)
     chunk = next(c for c in game._active.values() if c.creatures)
     lost = chunk.creatures.pop(next(iter(chunk.creatures)))
+    game._dirty.add((chunk.cx, chunk.cy))
     assert checker() == [f"goblin #{lost.id} at ({lost.x}, {lost.y}) vanished without dying"]
     # Removed by a debug command, which says so in the log.
     game = build("@g")
@@ -173,12 +267,12 @@ def test_terrain_that_cannot_be_reached_is_reported():
     chunk.tiles_grid[:3, :3] = WALL
     chunk.tiles[0] = FLOOR
     assert check_terrain(game, key, set()) == [
-        "1 floor cells of chunk (0, 0) cannot be reached, such as (0, 0)"
+        "1 open cells of chunk (0, 0) cannot be reached, such as (0, 0)"
     ]
     chunk.tiles_grid[:, -1] = WALL
     assert "no way leads from chunk (0, 0) to chunk (1, 0)" in check_terrain(game, key, everyone)
     chunk.tiles_grid[:] = WALL
-    assert check_terrain(game, key, everyone) == ["chunk (0, 0) has no floor"]
+    assert check_terrain(game, key, everyone) == ["chunk (0, 0) has no way through"]
 
 
 def test_new_chunks_are_judged_once_and_drawn_ones_never(monkeypatch):
@@ -199,8 +293,10 @@ def test_new_chunks_are_judged_once_and_drawn_ones_never(monkeypatch):
 # ---- cost ------------------------------------------------------------------
 
 
-def explored(chunks: int) -> Game:
+def explored(chunks: int, world: int = 0) -> Game:
     game = Game(9)
+    if world:
+        game.debug("world", world)
     for i in range(1, chunks // 9 + 1):
         game.debug("teleport", i * 96 + 16, 16)
     game.debug("teleport", 16, 16)
@@ -228,16 +324,21 @@ def lines_run(action) -> int:
     return count
 
 
-def test_work_per_turn_stays_small_and_does_not_grow_with_the_world():
+@pytest.mark.parametrize("world", [0, 3])
+def test_work_per_turn_stays_small_and_does_not_grow_with_the_world(world):
     """Counts work, not time, so that a slow machine cannot fail it.
 
     If a feature is worth more work per turn, raise the budget in the same
     commit, and run the benchmark to see what it costs.
     """
-    budget = 2000  # lines a turn; it was about 1,400 when this was written
+    # Lines a turn. It was about 1,400 at home when this was written. Other worlds hold more creatures.
+    budget = 3000 if world else 2000
     turns, costs = 50, []
     for chunks in (9, 400):
-        game = explored(chunks)
+        game = explored(chunks, world)
+        for other in range(10, 10 + chunks // 40):  # nor with the number of worlds
+            game.debug("world", other)
+            game.debug("world", world)
         checker = Checker(game, thorough_every=0)
         checker()
 
@@ -276,7 +377,7 @@ def test_the_checker_never_scans_the_explored_world():
 
     game = explored(50)
     checker = Checker(game, thorough_every=0)
-    game.chunks = NoScan(game.chunks)
+    game.chunks = game.world.chunks = NoScan(game.chunks)
     for _ in range(20):
         assert checker() == []
         game.step(None)
@@ -402,12 +503,140 @@ def test_the_explorer_stays_out_of_reach_when_hurt_and_rests_after():
 
 
 def test_the_explorer_fights_when_cornered():
-    game = build("@g", hp=2)
+    game = build("@G", hp=2, legend={"G": {"kind": "goblin", "alert": 6}})
     assert BOTS["explorer"](1)(observe(game)) == ("attack", "e")
 
 
+def step_with(name: str, game: Game, turns: int, seed: int = 1) -> list[tuple]:
+    bot, actions = BOTS[name](seed), []
+    for _ in range(turns):
+        actions.append(bot(observe(game)))
+        game.step(actions[-1])
+    return actions
+
+
+def with_fire(game: Game, *cells) -> Game:
+    """Ground that harms, put there behind the log's back."""
+    fire = Material("fire", "^", (0, 0, 0), harm=1, element="heat")
+    game.nature = _finish(replace(game.nature, materials=(*game.nature.materials, fire)))
+    for x, y in cells:
+        game.chunks[0, 0].tiles[cell_index(x, y)] = len(game.nature.materials) - 1
+    game._dirty.add((0, 0))
+    game._look()
+    return game
+
+
+def test_the_explorer_keeps_off_ground_that_it_knows_to_harm():
+    # Fire fills the straight way. The other way round is longer.
+    drawing = """
+        @......
+        .#####.
+        .#####.
+        .......
+        ######.
+        ######.
+        ######.
+    """
+    for known in (False, True):
+        game = with_fire(build(drawing), (2, 0), (3, 0), (4, 0))
+        game.world.learned = 1 << 3 if known else 0
+        bot, stood = BOTS["explorer"](1), 0
+        for _ in range(60):
+            game.step(bot(observe(game)))
+            stood += game.tile(game.player.x, game.player.y) == 3
+        assert stood <= (0 if known else 2)
+        assert game.window("seen", 6, 6, 1, 1)[0, 0]
+
+
+def test_the_explorer_crosses_harm_when_there_is_no_other_way_but_not_when_weak():
+    game = with_fire(build("@..........\n###########"), (4, 0), (5, 0))
+    game.world.learned = 1 << 3
+    game.debug("tiles", 11, 0, "..........")
+    step_with("explorer", game, 25)
+    assert game.player.x > 5
+    game = with_fire(build("@..........\n###########"), (4, 0), (5, 0))
+    game.world.learned = 1 << 3
+    game.debug("tiles", 11, 0, "..........")
+    game.debug("hp", 12)
+    assert set(step_with("explorer", game, 40)[4:]) == {("wait",)}
+
+
+def test_the_explorer_leaves_alone_what_leaves_it_alone():
+    game = build("@.g......")
+    game.nature = _finish(replace(game.nature, species={"goblin": replace(game.nature.species["goblin"],
+                                                                         temper="calm")}))
+    actions = step_with("explorer", game, 1)
+    assert actions[0][0] != "attack" and observe(game)["creatures"][0]["mood"] == "unaware"
+    game = build("@g")  # but not if it bars the only way
+    game.nature = _finish(replace(game.nature, species={"goblin": replace(game.nature.species["goblin"],
+                                                                         temper="calm")}))
+    assert ("attack", "e") in step_with("explorer", game, 3)
+
+
+def test_the_explorer_learns_how_dangerous_a_kind_is():
+    bot = BOTS["explorer"](1)
+    foe = {"kind": "beast", "hp": 10}
+    guess = bot._cost([foe])
+    game = build("@")
+    view = observe(game)
+    for damage, change in ((9, 1), (0, -1)):
+        bot.wounds.clear()
+        for turn in range(1, 6):
+            hit = {"type": "attack", "id": 5, "kind": "beast", "target": 0, "at": (0, 0), "damage": damage,
+                   "far": False}
+            bot._learn({**view, "turn": turn, "events": [hit]})
+        assert (bot._cost([foe]) > guess) == (change > 0)
+    assert bot._cost([foe, foe]) > 2 * bot._cost([foe])  # the second goes on hitting while the first dies
+
+
+def test_the_explorer_takes_a_portal_after_a_while_and_not_the_one_it_came_by():
+    game, bot = Game(3), BOTS["explorer"](3)
+    entered, arrived = [], {0: 0}
+    for _ in range(1500):
+        game.debug("hp", 20)  # nothing may stop it
+        action = bot(observe(game))
+        if action == ("enter",):
+            assert game.turn - arrived[game.world.number] >= 150
+            entered.append((game.world.number, game.player.x, game.player.y))
+        game.step(action)
+        arrived.setdefault(game.world.number, game.turn)
+    assert len(game.worlds) >= 3
+    assert len(set(entered)) == len(entered)  # each portal once
+    settled = Game(3)
+    step_with("resident", settled, 600, seed=3)
+    assert list(settled.worlds) == [0]
+
+
+def test_the_explorer_wakes_up_and_goes_on():
+    game, bot = Game(3), BOTS["explorer"](3)
+    game.step(bot(observe(game)))
+    game.debug("die")
+    assert bot(observe(game)) == ("respawn",)
+    game.step(("respawn",))
+    assert step_with("explorer", game, 10)
+
+
+def test_the_explorer_leaves_a_world_that_keeps_killing_it():
+    game, bot, actions = Game(3), BOTS["explorer"](3), []
+    game.debug("world", 5)
+    for _ in range(2):
+        game.debug("die")
+        actions += [bot(observe(game))]
+        game.step(actions[-1])
+        actions += [bot(observe(game))]
+        game.step(actions[-1])
+    assert actions[0] == actions[2] == ("respawn",) and actions[1] != ("enter",) == actions[3]
+
+
+def test_the_explorer_does_not_wait_for_health_that_never_comes():
+    game = build("\n".join(["." * 30] * 20 + ["@" + "." * 29]), hp=5)
+    game.nature = replace(game.nature, regen=0)
+    actions = step_with("explorer", game, 60)
+    assert actions.count(("wait",)) == 25 and actions[30][0] == "move"
+
+
 def test_the_explorer_covers_more_ground_than_the_random_bot():
-    explorer, random = (play(Job(1, name, 500)) for name in ("explorer", "random"))
+    explorer, random = (play(Job(1, name, 500)) for name in ("resident", "random"))
     assert explorer.chunks > 2 * random.chunks
 
 
@@ -437,10 +666,11 @@ def broken_move(monkeypatch):
     """A core that loses track of the cell it moved a creature from, now and then."""
     original = Game._move_creature
 
-    def move(self, creature, x, y):
-        original(self, creature, x, y)
+    def move(self, creature, species, x, y):
+        original(self, creature, species, x, y)
         if self.turn == 40:
             creature.hp = 0
+            self._dirty.add((creature.x // CHUNK, creature.y // CHUNK))
 
     monkeypatch.setattr(Game, "_move_creature", move)
     yield
@@ -463,10 +693,10 @@ def test_a_failed_check_leaves_a_file_that_shows_it_again(broken_move, monkeypat
 def test_a_crash_is_recorded_and_the_batch_goes_on(monkeypatch, tmp_path, capsys):
     original = Game._creature_acts
 
-    def act(self, creature):
+    def act(self, creature, species):
         if self.seed == 2 and self.turn == 30:
             raise KeyError("lost")
-        original(self, creature)
+        original(self, creature, species)
 
     monkeypatch.setattr(Game, "_creature_acts", act)
     results = run_batch("random", games=3, turns=50, folder=tmp_path)
@@ -541,6 +771,90 @@ def test_a_worker_that_dies_costs_only_its_own_game(tmp_path):
     assert out.stdout.strip() == "[(1, 20, False), (2, 0, True), (3, 20, False)]"
 
 
+def test_a_game_goes_on_after_a_death_only_if_asked(tmp_path):
+    options = {"turns": 600, "world": 14, "folder": tmp_path}
+    ended, went_on = play(Job(21, "walker", **options)), play(Job(21, "walker", waking=True, **options))
+    assert not ended.alive and ended.deaths == 1 and ended.turns == ended.first_death == ended.lifespan < 600
+    assert went_on.deaths > 1 and went_on.turns >= 600
+    assert went_on.first_death == went_on.lifespan == ended.first_death
+    assert went_on.failure is None and ended.worlds == went_on.worlds == [14]
+
+
+def test_games_start_in_the_world_they_are_told_to(tmp_path):
+    options = {"games": 3, "turns": 20, "folder": tmp_path}
+    assert [r.worlds for r in run_batch("idle", world=5, **options)] == [[5]] * 3
+    worlds = [r.worlds[0] for r in run_batch("idle", world="random", **options)]
+    assert len(set(worlds)) == 3 and worlds == [r.worlds[0] for r in run_batch("idle", world="random", **options)]
+
+
+def test_ground_counts_as_a_killer_and_creatures_killed_by_others_are_not_the_players(monkeypatch, tmp_path):
+    original = Game.step
+
+    def step(self, action=None):
+        events = original(self, action)
+        if self.turn == 3:
+            events += [{"type": "death", "id": 0, "at": (0, 0), "killer": "ash"},
+                       {"type": "death", "id": 7, "kind": "goblin", "at": (0, 0), "killer": "goblin"},
+                       {"type": "death", "id": 8, "kind": "goblin", "at": (0, 0), "killer": "you"}]
+        return events
+
+    monkeypatch.setattr(Game, "step", step)
+    result = play(Job(1, "idle", 5, setup={"map": "@"}, folder=tmp_path))
+    assert (result.killers, result.kills, result.eaten) == ({"ash (ground)": 1}, {"goblin": 1}, 1)
+
+
+def test_the_turn_of_a_failure_counts_steps_that_take_two_turns(monkeypatch, tmp_path):
+    number = next(n for n in range(1, 200) if any(m.slow for m in nature(1, n).materials)
+                  and play(Job(1, "walker", 300, world=n, waking=True, checking=False)).turns > 300)
+    original = Game._world_acts
+
+    def act(self):
+        if self.turn == 250:
+            self.player.hp = 99
+        original(self)
+
+    monkeypatch.setattr(Game, "_world_acts", act)
+    failure = play(Job(1, "walker", 300, world=number, waking=True, folder=tmp_path)).failure
+    assert failure["reproduced"] and failure["turn"] in (249, 250)
+    assert load(failure["file"]).turn == failure["turn"] - 1
+
+
+# ---- the survey ------------------------------------------------------------
+
+
+def test_the_survey_tells_worlds_apart(tmp_path):
+    entries = survey(7, range(1, 5), games=2, turns=60)
+    assert [e.number for e in entries] == [1, 2, 3, 4] and not any(e.failures for e in entries)
+    for entry in entries:
+        world = nature(7, entry.number)
+        assert (entry.name, entry.sight, entry.regen) == (world.name, world.sight, world.regen)
+        assert entry.games == 2 and 0 <= entry.survived <= 2 and 0 <= entry.harm <= 1
+        assert len(entry.species) + len(entry.absent) == len(world.species) - 1  # goblins live at home
+    assert entries == survey(7, range(1, 5), games=2, turns=60, workers=2)
+    assert len({e.creatures for e in entries}) > 1
+
+
+def test_a_species_in_short():
+    species = nature(7, 1).species["goblin"]
+    assert in_short(species) == "goblin 6hp 1-3 hunter"
+    strange = replace(species, speed=3, movement="flies", reach=4, drains=True, scent=True, temper="calm")
+    assert in_short(strange) == "goblin^>*! 6hp 1-3 x1.5 calm"
+
+
+def test_the_survey_on_the_command_line(tmp_path, capsys):
+    out = tmp_path / "worlds.json"
+    options = ["--seed", "7", "--first", "3", "--worlds", "3", "--games", "1", "--turns", "30", "--workers", "1"]
+    assert main(["survey", *options, "--json", str(out)]) == 0
+    text = capsys.readouterr().out
+    assert text.startswith("Worlds 3 to 5 of seed 7, 1 explorers in each for up to 30 turns")
+    lines = [line for line in text.splitlines() if " | " in line]
+    assert [line.split()[0] for line in lines] == ["3", "4", "5"]
+    assert "Difficulty" in text and "Failures: none" in text
+    assert [entry["number"] for entry in json.loads(out.read_text())] == [3, 4, 5]
+    assert main(["survey", "--worlds", "2", "--games", "0"]) == 0
+    assert "alive" not in capsys.readouterr().out.split("\n\n")[1]
+
+
 def test_a_run_with_nobody_acting(tmp_path):
     result = play(Job(7, "idle", 500, away=True, folder=tmp_path))
     assert result.turns == 500 and result.failure is None and set(result.events) == {"move"}
@@ -557,7 +871,7 @@ def test_quartiles():
 def test_the_summary():
     results = [
         Result(1, 100, True, 9, kills={"goblin": 2}, chunks=3, distance=40, seconds=0.5),
-        Result(2, 40, False, 0, "goblin", chunks=1, distance=5, seconds=0.2),
+        Result(2, 40, False, 0, 40, {"goblin": 1}, chunks=1, distance=5, seconds=0.2),
     ]
     assert summary(results, 100, 0.7) == """\
 Survived: 1 of 2 (killed by: goblin 1)

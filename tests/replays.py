@@ -31,11 +31,22 @@ RECIPES = {
             200: [["hp", 5]],
         },
     },
+    # Six worlds by portal, with deaths and wakings, and ground that harms, mends and slows.
+    "portals": {"seed": 13, "bot": "explorer", "turns": 1500, "debug": {}},
+    # Out and back between worlds, fighting on the way.
+    "many_worlds": {
+        "seed": 7, "bot": "walker", "turns": 900,
+        "debug": {
+            **{turn: [["world", n]] for turn, n in ((100, 1), (200, 7), (300, 13), (400, 14), (500, 1), (600, 0),
+                                                     (700, 18), (800, 13))},
+            50: [["world", 60]],
+        },
+    },
 }
 
 
 def record(recipe: dict) -> dict:
-    """Play a recipe with the current rules. Once the player dies, the world runs on alone."""
+    """Play a recipe with the current rules."""
     game = Game(recipe["seed"])
     bot = BOTS[recipe["bot"]](recipe["seed"])
     for turn in range(recipe["turns"]):

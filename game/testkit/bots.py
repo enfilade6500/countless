@@ -9,7 +9,7 @@ a change to either of them needs new recordings.
 """
 
 from game.core.rng import Rng, derive
-from game.core.state import DIRECTIONS
+from game.core.state import DIRECTIONS, PLAYER_ID
 
 
 class RandomBot:
@@ -68,30 +68,97 @@ class IdleBot:
         return None
 
 
-class ExplorerBot:
-    """Plays sensibly: explores, fights when it expects to win, flees when it does not, then rests."""
+class _Place:
+    """What an explorer has learned about one world."""
 
-    HEALTH_PER_FOE = 5  # what it expects one fight to cost, and so needs to start it
+    def __init__(self):
+        self.cells: dict[tuple[int, int], str] = {}  # the letter of its material
+        self.grounds: dict[str, dict] = {}  # letter -> its description, as `observe` gives it
+        self.portals: set[tuple[int, int]] = set()  # those it has seen
+        self.used: set[tuple[int, int]] = set()  # and those it has gone through
+        self.gate: tuple[int, int] | None = None  # where it arrived, which only leads back
+        self.turns = 0  # spent here
+        self.deaths = 0
+        self.rested = 0  # turns of rest, and
+        self.healed = 0  # what they brought
+
+    def walks(self, cell: tuple[int, int]) -> bool:
+        letter = self.cells.get(cell)
+        return letter is not None and self.grounds[letter]["walk"]
+
+    def harms(self, cell: tuple[int, int]) -> bool:
+        """Whether it is known to. Most ground is a surprise."""
+        letter = self.cells.get(cell)
+        return letter is not None and (self.grounds[letter]["effect"] or "").startswith("harms")
+
+    def mends(self, cell: tuple[int, int]) -> bool:
+        return self.grounds[self.cells[cell]]["effect"] == "mends"
+
+
+class ExplorerBot:
+    """Plays sensibly: explores, fights when it expects to win, flees when it does not, then rests.
+
+    It leaves alone what leaves it alone, unless that stands in its way. How
+    dangerous a kind is, it learns from the wounds. Ground that hurt once is
+    crossed only when there is no other way. After a while it takes a portal.
+    """
+
+    ROAMS = True
+    BLOW = 2.6  # what one of its attacks deals on average
+    HARM = 1.7  # what a creature it does not know yet is expected to deal in a turn
+    DOUBT = 3  # how many turns of experience that expectation is worth
+    MARGIN = 1.5  # it wants to come out of a fight with some health left
     TIRED, RESTED = 0.5, 0.9  # rests below the first share of its health until it has the second
-    PATIENCE = 5  # turns it waits for a creature in sight to come to it
+    PATIENCE = 5  # turns it waits for a hunter in sight to come to it
     STROLL = 20  # turns it wanders before looking again for something new, which is slow
+    STAY = 150  # turns in a world before it looks for a portal
+    GO_BACK = 400  # turns before it settles for the one it came by
+    GIVE_UP = 2  # deaths in a world after which it leaves by the gate where it wakes
+    NO_HEALING = 25  # turns of rest without effect that show there is no healing here
 
     def __init__(self, seed: int):
         self.rng = Rng(derive(seed, "explorer bot"))
-        self.known: dict[tuple[int, int], bool] = {}  # cell -> whether it is floor
+        # Which way it tries first differs from bot to bot, so they do not all take the same walk.
+        self.steps = list(DIRECTIONS.values())
+        for i in range(len(self.steps) - 1, 0, -1):
+            j = self.rng.below(i + 1)
+            self.steps[i], self.steps[j] = self.steps[j], self.steps[i]
+        self.places: dict[int, _Place] = {}
+        self.place = _Place()
+        self.number: int | None = None  # the world it was in last turn
+        self.wounds: dict[str, list[int]] = {}  # kind -> damage dealt, turns in which it attacked
+        self.fast: set[str] = set()  # kinds that no one can outrun
+        self.shoots: set[str] = set()  # kinds that attack from afar
         self.path: list[tuple[int, int]] = []  # cells still to walk, the next one last
+        self.turn = 0
+        self.hp = 0
+        self.resting = False  # whether it rested last turn
         self.recovering = False
         self.waited = 0
         self.strolling = 0
 
     def __call__(self, view: dict) -> tuple | None:
+        self._learn(view)
         if not view["alive"]:
-            return None
+            self.path, self.recovering, self.waited = [], False, 0
+            self.place.deaths += 1
+            return view["legal_actions"][0] if view["legal_actions"] else None
+        action = self._decide(view)
+        self.resting = action == ("wait",) and not view["creatures"]
+        if action == ("enter",):
+            self.place.used.add((view["x"], view["y"]))
+        self.turn, self.hp = view["turn"], view["hp"]
+        return action
+
+    def _decide(self, view: dict) -> tuple:
+        if self.ROAMS and self.place.deaths >= self.GIVE_UP and ("enter",) in view["legal_actions"]:
+            return ("enter",)
         health = view["hp"] / view["max_hp"]
         if health >= self.RESTED:
             self.recovering = False
-        if view["creatures"]:
-            action = self._meet(view, view["creatures"])
+        foes = [c for c in view["creatures"] if c["mood"] == "hunting"]
+        if foes:
+            action = self._meet(view, foes)
             if action:
                 return action
         else:
@@ -99,21 +166,96 @@ class ExplorerBot:
             if health < self.TIRED:
                 self.recovering = True
             if self.recovering:
-                return ("wait",)
-        return self._explore(view)
+                action = self._rest(view)
+                if action:
+                    return action
+        if not self.path and self.place.harms((view["x"], view["y"])):
+            action = self._step_off(view)
+            if action:
+                return action
+        return self._leave(view) or self._explore(view)
+
+    # ---- learning --------------------------------------------------------
+
+    def _learn(self, view: dict) -> None:
+        number = view["world"]["number"]
+        if number != self.number:
+            arrived = any(e["type"] == "travel" for e in view["events"])
+            self.number, self.path, self.resting = number, [], False
+            new = number not in self.places
+            self.place = self.places.setdefault(number, _Place())
+            if arrived and new:
+                self.place.gate = view["x"], view["y"]
+        elif self.resting:
+            self.place.rested += 1
+            self.place.healed += max(0, view["hp"] - self.hp)
+        elapsed = max(1, view["turn"] - self.turn)
+        self.place.turns += elapsed
+        for name, ground in view["materials"].items():
+            known = self.place.grounds.get(name)
+            if known and known["effect"] != ground["effect"]:
+                self.path = []  # the way may lead over ground that has just turned out to hurt
+            self.place.grounds[name] = ground
+
+        blows, strides = {}, {}
+        for event in view["events"]:
+            if event["type"] == "attack" and event["target"] == PLAYER_ID:
+                blows[event["kind"]] = blows.get(event["kind"], 0) + event["damage"]
+                if event["far"]:
+                    self.shoots.add(event["kind"])
+            elif event["type"] == "move" and event["id"] != PLAYER_ID:
+                strides[event["id"]] = strides.get(event["id"], 0) + 1
+                if strides[event["id"]] > elapsed:
+                    self.fast.add(event["kind"])
+        for kind, damage in blows.items():
+            known = self.wounds.setdefault(kind, [0, 0])
+            known[0] += damage
+            known[1] += 1
+
+    def _remember(self, view: dict) -> None:
+        place, left = self.place, view["map"]["left"]
+        cells = place.cells
+        for y, row in enumerate(view["map"]["tiles"], view["map"]["top"]):
+            if not row.isspace():
+                for x, letter in enumerate(row.upper(), left):
+                    if letter != " ":
+                        cells[x, y] = letter
+                        if place.grounds[letter]["name"] == "portal":
+                            place.portals.add((x, y))
+
+    # ---- creatures -------------------------------------------------------
+
+    def _cost(self, foes: list[dict]) -> float:
+        """The health it expects to lose if it fights these to the end, the quickest to kill first."""
+        turns = total = 0.0
+        for duration, harm in sorted((c["hp"] / self.BLOW, self._harm(c["kind"])) for c in foes):
+            turns += duration
+            total += turns * harm
+        return total
+
+    def _harm(self, kind: str) -> float:
+        """Health lost per turn to one of them: from experience, or else a guess."""
+        damage, turns = self.wounds.get(kind, (0, 0))
+        return (damage + self.HARM * self.DOUBT) / (turns + self.DOUBT)
 
     def _meet(self, view: dict, foes: list[dict]) -> tuple | None:
-        """What to do with creatures in sight. None means carry on exploring."""
-        if view["hp"] <= self.HEALTH_PER_FOE * len(foes):
+        """What to do with hunters in sight. None means carry on exploring."""
+        if view["hp"] <= self.MARGIN * self._cost(foes):
             self.recovering = True  # and keep away until healthy, rather than turn back at once
         beside = [c for c in foes if _steps(view, c) == 1]
-        if self.recovering:
+        if self.recovering and not any(c["kind"] in self.fast for c in beside):
             step = self._step_away(view, foes)
             if step:
                 return step
         if beside:
             weakest = min(beside, key=lambda c: (c["hp"], c["id"]))
             return ("attack", _direction(view, (weakest["x"], weakest["y"])))
+        shooters = {(c["x"], c["y"]) for c in foes if c["kind"] in self.shoots}
+        if shooters:  # waiting for them only costs health
+            self._remember(view)
+            path = self._path(view, lambda cell, _: cell in shooters)
+            if len(path) > 1 and ("move", _direction(view, path[-1])) in view["legal_actions"]:
+                return ("move", _direction(view, path[-1]))
         # Letting it come means striking first. But it may be unable to.
         self.waited += 1
         return ("wait",) if self.waited <= self.PATIENCE else None
@@ -123,61 +265,150 @@ class ExplorerBot:
         self._remember(view)
         best, best_score = None, None
         for action in view["legal_actions"]:
-            if action[0] == "attack":
+            if action[0] not in ("wait", "move"):
                 continue
             dx, dy = DIRECTIONS[action[1]] if action[0] == "move" else (0, 0)
             x, y = view["x"] + dx, view["y"] + dy
             distances = sorted(max(abs(c["x"] - x), abs(c["y"] - y)) for c in foes)
-            room = sum(self.known.get((x + i, y + j), False) for i, j in DIRECTIONS.values())
-            score = (min(distances[0], 3), room, distances)
+            room = sum(self.place.walks((x + i, y + j)) for i, j in DIRECTIONS.values())
+            score = (not self.place.harms((x, y)), min(distances[0], 3), room, distances)
             if distances[0] > 1 and (best is None or score > best_score):
                 best, best_score = action, score
         return best
 
+    def _rest(self, view: dict) -> tuple | None:
+        """Wait to heal, on ground that mends if there is some. None where rest does nothing."""
+        self._remember(view)
+        place, here = self.place, (view["x"], view["y"])
+        if place.mends(here):
+            return ("wait",)
+        balms = {letter for letter, ground in place.grounds.items() if ground["effect"] == "mends"}
+        path = self._path(view, lambda _, letter: letter in balms, limit=20) if balms else []
+        if path:
+            return self._follow(view, path)
+        if place.rested >= self.NO_HEALING and not place.healed:
+            return None
+        return self._step_off(view) or ("wait",)
+
+    def _step_off(self, view: dict) -> tuple | None:
+        """Leave ground that hurts."""
+        if not self.place.harms((view["x"], view["y"])):
+            return None
+        self._remember(view)
+        place = self.place
+        return self._follow(view, self._path(view, lambda cell, _: place.walks(cell) and not place.harms(cell)))
+
+    # ---- the way ---------------------------------------------------------
+
+    def _leave(self, view: dict) -> tuple | None:
+        """Once it has seen enough of a world, go to a portal it knows and take it."""
+        place, here = self.place, (view["x"], view["y"])
+        if not self.ROAMS or place.turns < self.STAY or self.strolling:
+            return None
+
+        spent = place.used | ({place.gate} if place.turns < self.GO_BACK else set())
+        if ("enter",) in view["legal_actions"] and here not in spent:
+            return ("enter",)
+        fresh = place.portals - spent
+        if self.path and self.path[0] in fresh:
+            return self._follow(view, self.path)
+        if not fresh or place.turns % 10 and self.path:
+            return None  # the search is slow, so only now and then
+        path = self._path(view, lambda cell, _: cell in fresh)
+        if not path:
+            return None
+        self.path = path
+        return self._follow(view, path)
+
     def _explore(self, view: dict) -> tuple:
-        """Walk to the nearest known floor that has unknown ground beside it."""
+        """Walk to the nearest known ground that has unknown ground beside it."""
         for _ in range(0 if self.strolling else 2):  # a second try, in case something now stands in the way
             if self.path:
-                name = _direction(view, self.path[-1])
-                if name and ("move", name) in view["legal_actions"]:
-                    self.path.pop()
-                    return ("move", name)
+                action = self._follow(view, self.path)
+                if action:
+                    return action
             self._remember(view)
-            self.path = self._path_to_unknown((view["x"], view["y"]))
+            self.path = self._path(view, lambda cell, letter: letter is None)[1:]
             if not self.path:
                 self.strolling = self.STROLL
                 break
+            if view["hp"] < self.RESTED * view["max_hp"] and any(map(self.place.harms, self.path)):
+                self.path = []
+                self.recovering = True  # it will hurt, so gather strength first
+                action = self._rest(view)
+                if action:
+                    return action
+                self.path = self._path(view, lambda cell, letter: letter is None)[1:]
         # Nothing left to find, or something is in the way.
         self.strolling = max(0, self.strolling - 1)
-        actions = [a for a in view["legal_actions"] if a[0] != "attack"]
-        return actions[self.rng.below(len(actions))]
+        blocking = [c for c in view["creatures"] if _steps(view, c) == 1]
+        if blocking and view["hp"] > self.MARGIN * self._cost(blocking[:1]):
+            return ("attack", _direction(view, (blocking[0]["x"], blocking[0]["y"])))
+        moves = [a for a in view["legal_actions"] if a[0] == "move"]
+        here = view["x"], view["y"]
+        moves = [a for a in moves if not self.place.harms(_moved(here, a[1]))] or moves
+        return moves[self.rng.below(len(moves))] if moves else ("wait",)
 
-    def _remember(self, view: dict) -> None:
-        known, left = self.known, view["map"]["left"]
-        for y, row in enumerate(view["map"]["rows"], view["map"]["top"]):
-            for x, glyph in enumerate(row, left):
-                if glyph != " ":
-                    known[x, y] = glyph != "#"
+    def _follow(self, view: dict, path: list[tuple[int, int]]) -> tuple | None:
+        """The next step of the path, or None if it cannot be taken."""
+        name = _direction(view, path[-1]) if path else None
+        if name and ("move", name) in view["legal_actions"]:
+            path.pop()
+            return ("move", name)
+        return None
 
-    def _path_to_unknown(self, start: tuple[int, int]) -> list[tuple[int, int]]:
-        """Breadth first, so the nearest is found first. Empty if there is none."""
-        known, steps = self.known, tuple(DIRECTIONS.values())
-        came_from = {start: start}
-        queue = [start]
-        for here in queue:  # it grows while it is read
-            for dx, dy in steps:
-                there = (here[0] + dx, here[1] + dy)
-                floor = known.get(there)
-                if floor is None:
-                    path = []
-                    while here != start:
-                        path.append(here)
-                        here = came_from[here]
-                    return path
-                if floor and there not in came_from:
-                    came_from[there] = here
-                    queue.append(there)
+    def _path(self, view: dict, wanted, limit: int | None = None) -> list[tuple[int, int]]:
+        """The way to the nearest cell for which wanted(cell, letter) holds, the first step last.
+
+        The letter of an unknown cell is None. Without harm if that is possible.
+        `limit` is how many steps to look. Creatures in sight are walked around.
+        """
+        place = self.place
+        taken = {(c["x"], c["y"]) for c in view["creatures"] if not wanted((c["x"], c["y"]), "")}
+        start = view["x"], view["y"]
+        for risky in (False, True):
+            path = _breadth_first(place, start, self.steps, wanted, taken, risky, limit)
+            if path or not any(g["effect"] and g["effect"].startswith("harms") for g in place.grounds.values()):
+                return path
         return []
+
+
+class ResidentBot(ExplorerBot):
+    """An explorer that never takes a portal, to judge one world by."""
+
+    ROAMS = False
+
+
+def _breadth_first(place: _Place, start, steps, wanted, taken, risky, limit) -> list[tuple[int, int]]:
+    cells = place.cells
+    # By letter, because asking `place` about every cell would be slow.
+    passable = {
+        letter: ground["walk"] and (risky or not (ground["effect"] or "").startswith("harms"))
+        for letter, ground in place.grounds.items()
+    }
+    came_from = {start: start}
+    queue, length = [start], {start: 0} if limit else None
+    for here in queue:  # it grows while it is read
+        if limit and length[here] == limit:
+            break
+        x, y = here
+        for dx, dy in steps:
+            there = (x + dx, y + dy)
+            if there in came_from:
+                continue
+            letter = cells.get(there)
+            if wanted(there, letter):
+                path = [there]
+                while here != start:
+                    path.append(here)
+                    here = came_from[here]
+                return path
+            if letter is not None and passable[letter] and there not in taken:
+                came_from[there] = here
+                queue.append(there)
+                if limit:
+                    length[there] = length[here] + 1
+    return []
 
 
 def _steps(view: dict, creature: dict) -> int:
@@ -189,6 +420,11 @@ def _direction(view: dict, cell: tuple[int, int]) -> str | None:
     return _NAMES.get((cell[0] - view["x"], cell[1] - view["y"]))
 
 
+def _moved(cell: tuple[int, int], name: str) -> tuple[int, int]:
+    dx, dy = DIRECTIONS[name]
+    return cell[0] + dx, cell[1] + dy
+
+
 _NAMES = {step: name for name, step in DIRECTIONS.items()}
 
-BOTS = {"random": RandomBot, "walker": WalkerBot, "explorer": ExplorerBot, "idle": IdleBot}
+BOTS = {"random": RandomBot, "walker": WalkerBot, "explorer": ExplorerBot, "resident": ResidentBot, "idle": IdleBot}

@@ -2,6 +2,7 @@
 
 python -m game.testkit run --bot random --games 200   play whole games, checking every turn
 python -m game.testkit scenario FILE                  play a situation drawn in a file
+python -m game.testkit survey --seed 7 --worlds 30    what worlds are like, and how hard
 python -m game.testkit world --seed 7                 let the world run by itself
 python -m game.testkit check --save FILE              check a save, or show a failure again
 python -m game.testkit bench                          turns per second
@@ -19,8 +20,8 @@ from time import perf_counter
 
 from game.core import BadSave, IllegalAction, load, replay, save
 
-from . import bench, failures
-from .batch import FAILURE_FOLDER, Job, play, run_batch, write_json
+from . import bench, failures, survey
+from .batch import FAILURE_FOLDER, RANDOM, Job, play, run_batch, write_json
 from .bots import BOTS
 from .checker import check
 from .report import summary, table, world_summary
@@ -59,7 +60,23 @@ def _parser() -> argparse.ArgumentParser:
     batch.add_argument("--failures", type=Path, default=FAILURE_FOLDER, metavar="FOLDER",
                        help=f"where failed games are saved (default {FAILURE_FOLDER})")
 
-    commands.add_parser("run", parents=[batch], help="play whole games").set_defaults(run=_run)
+    run = commands.add_parser("run", parents=[batch], help="play whole games")
+    run.add_argument("--world", type=_world_number, metavar="N",
+                     help='start in this world; "random" gives each game one of its own (default: home)')
+    run.add_argument("--waking", action="store_true",
+                     help="play on after a death; normally the first death ends a game")
+    run.set_defaults(run=_run)
+
+    surveying = commands.add_parser("survey", help="one line for each of many worlds; reveals everything")
+    surveying.add_argument("--seed", type=int, default=1, help="the run whose worlds they are (default 1)")
+    surveying.add_argument("--first", type=int, default=1, help="number of the first world (default 1)")
+    surveying.add_argument("--worlds", type=_count, default=30, help="how many (default 30)")
+    surveying.add_argument("--games", type=int, default=10,
+                           help="games of the explorer in each (default 10, 0 for none)")
+    surveying.add_argument("--turns", type=_count, default=500, help="longest game (default 500)")
+    surveying.add_argument("--workers", type=_count, default=os.cpu_count() or 1)
+    surveying.add_argument("--json", type=Path, metavar="FILE", help="write everything found")
+    surveying.set_defaults(run=_survey)
 
     scenario = commands.add_parser("scenario", parents=[batch], help="play a situation drawn in a file")
     scenario.add_argument("file", type=Path)
@@ -69,6 +86,7 @@ def _parser() -> argparse.ArgumentParser:
 
     world = commands.add_parser("world", help="let the world run with nobody acting")
     world.add_argument("--seed", type=int, default=1)
+    world.add_argument("--world", type=_world_number, metavar="N", help="another world than home")
     world.add_argument("--turns", type=_count, default=5000)
     world.add_argument("--player", action="store_true",
                        help="leave the player standing there to be found; normally it is killed first, "
@@ -89,6 +107,10 @@ def _count(text: str) -> int:
     if n < 1:
         raise argparse.ArgumentTypeError("must be at least 1")
     return n
+
+
+def _world_number(text: str) -> int | str:
+    return text if text == RANDOM else int(text)
 
 
 def _run(args) -> int:
@@ -118,7 +140,8 @@ def _play_batch(args, title: str, defaults: dict, setup: dict | None = None) -> 
         for name in ("bot", "games", "turns", "seed")
     )
     start = perf_counter()
-    results = run_batch(bot, games, turns, seed, args.workers, setup, not args.no_check, folder=args.failures)
+    results = run_batch(bot, games, turns, seed, args.workers, setup, not args.no_check, folder=args.failures,
+                        world=getattr(args, "world", None), waking=getattr(args, "waking", False))
     elapsed = perf_counter() - start
     checked = "not checked" if args.no_check else "checked every turn"
     seeds = f"seeds {seed} to {seed + games - 1}" if games > 1 else f"seed {seed}"
@@ -137,10 +160,24 @@ def _play_batch(args, title: str, defaults: dict, setup: dict | None = None) -> 
 
 
 def _world(args) -> int:
-    result = play(Job(args.seed, "idle", args.turns, away=not args.player, folder=args.failures))
+    job = Job(args.seed, "idle", args.turns, away=not args.player, folder=args.failures, world=args.world)
+    result = play(job)
     print(f"The world of seed {args.seed}, nobody acting, checked every turn")
     print(world_summary(result))
     return 1 if result.failure else 0
+
+
+def _survey(args) -> int:
+    start = perf_counter()
+    entries = survey.survey(args.seed, range(args.first, args.first + args.worlds),
+                            args.games, args.turns, args.workers)
+    print(f"Worlds {args.first} to {args.first + args.worlds - 1} of seed {args.seed}"
+          + (f", {args.games} explorers in each for up to {args.turns:,} turns" if args.games else ""))
+    print(survey.report(entries, args.turns))
+    print(f"Took {perf_counter() - start:.1f} s")
+    if args.json:
+        survey.write_json(args.json, entries)
+    return 1 if any(entry.failures for entry in entries) else 0
 
 
 def _check(args) -> int:
@@ -159,7 +196,7 @@ def _check(args) -> int:
     # The recorded problem may only show in a thorough check, so use those near the end.
     found = failures.first_problem(seed, entries, thorough_from=len(log) if failure else None)
     if found:
-        count, problems = found
+        count, _, problems = found
         print(f"FAILED at log entry {count} of {len(entries)}: {_entry(entries, count)}")
         print(*(f"  {p}" for p in problems[:10]), sep="\n")
         return 1

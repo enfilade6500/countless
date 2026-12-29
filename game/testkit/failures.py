@@ -16,26 +16,31 @@ from game.core.save import FORMAT, to_dict
 from .checker import Checker
 
 
-def first_problem(seed: int, log: list, thorough_from: int | None = None) -> tuple[int, list[str]] | None:
-    """Play a log with the checker on, and return (entries played, problems) where it first fails.
+def first_problem(seed: int, log: list, thorough_from: int | None = None) -> tuple[int, int, list[str]] | None:
+    """Play a log with the checker on, and return (entries played, turn, problems) where it first fails.
 
     From `thorough_from` entries on, the whole world is read after each one.
     A crash counts as a problem, and so does a log that cannot be played.
     """
-    played = 0
+    played = turn = 0
     try:
         game = Game(seed)
         checker = Checker(game)
         problems = checker()
         while not problems and played < len(log):
-            played += 1
+            played, turn = played + 1, turn_after(game, log[played])
             if thorough_from is not None and played >= thorough_from:
                 checker.thorough_every = 1
             apply(game, log[played - 1])
             problems = checker()
     except Exception as error:
         problems = [describe_crash(error)]
-    return (played, problems) if problems else None
+    return (played, turn, problems) if problems else None
+
+
+def turn_after(game: Game, entry) -> int:
+    """The turn that playing this log entry next begins."""
+    return game.turn + (entry is None or entry[0] != "debug")
 
 
 def describe_crash(error: Exception) -> str:

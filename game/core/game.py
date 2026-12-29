@@ -85,7 +85,7 @@ class Game:
                 x, y = player.x + dx, player.y + dy
                 events.append(_event("move", id=PLAYER_ID, start=(player.x, player.y), end=(x, y)))
                 self._place_player(x, y, self.turn)
-                slowed = self.nature.materials[self.tile(x, y)].slow
+                slowed = bool(self.nature.slow) and self.nature.slow[self.tile(x, y)] != 0
             case ("attack", name):
                 dx, dy = DIRECTIONS[name]
                 self._player_attacks(self.creature_at(player.x + dx, player.y + dy))
@@ -106,6 +106,7 @@ class Game:
 
     def _world_acts(self) -> None:
         """Everything but the player's own action."""
+        slow = self.nature.slow
         for creature in self._active_creatures():
             if creature.hp == 0:
                 continue  # another creature killed it before its turn came
@@ -113,8 +114,14 @@ class Game:
             if self.turn % species.regen == 0 and creature.hp < species.hp:
                 creature.hp += 1
                 self._dirty.add((creature.x >> _SHIFT, creature.y >> _SHIFT))
+            self._look_out(creature, species)
             # `speed` is actions in two turns, so an odd one gives one more every other turn.
-            for _ in range(self.turn * species.speed // 2 - (self.turn - 1) * species.speed // 2):
+            done, due = (self.turn - 1) * species.speed // 2, self.turn * species.speed // 2
+            for number in range(done, due):
+                # Wading costs those that walk every other action, however fast they are.
+                if slow and (number + creature.id) & 1 and species.movement == "walks":
+                    if slow[self.tile(creature.x, creature.y)]:
+                        continue
                 self._creature_acts(creature, species)
         player = self.player
         if player.alive:
@@ -414,11 +421,8 @@ class Game:
         found.sort(key=lambda c: c.id)
         return found
 
-    def _creature_acts(self, creature: Creature, species: Species) -> None:
-        # Wading slows those that walk: they miss every other turn.
-        if species.movement == "walks" and (self.turn + creature.id) & 1:
-            if self.nature.materials[self.tile(creature.x, creature.y)].slow:
-                return
+    def _look_out(self, creature: Creature, species: Species) -> None:
+        """Notice or forget the player. Once a turn whatever its speed, because memory is counted in turns."""
         if self.player.alive and self._notices(creature, species):
             if creature.alert == 0:
                 self.last_events.append(_event(
@@ -429,6 +433,7 @@ class Game:
         elif creature.alert:
             self._set_alert(creature, creature.alert - 1 if self.player.alive else 0)
 
+    def _creature_acts(self, creature: Creature, species: Species) -> None:
         if creature.alert:
             respond = self._flee if species.temper == "timid" else self._chase
             if respond(creature, species):
@@ -480,8 +485,7 @@ class Game:
             if other is not None and other.kind in species.prey and (x >> _SHIFT, y >> _SHIFT) in self._active:
                 damage = self._roll_damage(species.damage)
                 self._drain(creature, species, min(damage, other.hp))
-                seen = self.sees(creature.x, creature.y) or self.sees(x, y)
-                self._hurt_creature(other, damage, seen, id=creature.id, kind=creature.kind)
+                self._hurt_creature(other, damage, creature)
                 return True
         return False
 
@@ -598,21 +602,26 @@ class Game:
         return self.rng.between(*damage) if self.rng.below(100) < HIT_PERCENT else 0
 
     def _player_attacks(self, target: Creature) -> None:
-        self._hurt_creature(target, self._roll_damage(PLAYER_DAMAGE), True, id=PLAYER_ID)
+        self._hurt_creature(target, self._roll_damage(PLAYER_DAMAGE))
         if target.hp:  # even a calm one minds, and even a miss is noticed
             self._set_alert(target, self.nature.species[target.kind].memory + 1)
 
-    def _hurt_creature(self, target: Creature, damage: int, seen: bool, **attacker) -> None:
+    def _hurt_creature(self, target: Creature, damage: int, by: Creature | None = None) -> None:
+        """`by` is the attacker, or None for the player, who learns of others only what is in sight."""
         target.hp = max(0, target.hp - damage)
         key, at = (target.x >> _SHIFT, target.y >> _SHIFT), (target.x, target.y)
         self._dirty.add(key)
+        attacker = {"id": by.id, "kind": by.kind} if by else {"id": PLAYER_ID}
+        victim_seen, attacker_seen = self.sees(*at), by is None or self.sees(by.x, by.y)
         self.last_events.append(_event(
-            "attack", **attacker, target=target.id, target_kind=target.kind, at=at, damage=damage, seen=seen,
+            "attack", **attacker, target=target.id, target_kind=target.kind, at=at, damage=damage,
+            seen=victim_seen and attacker_seen,
         ))
         if target.hp == 0:
             del self.chunks[key].creatures[cell_index(*at)]
+            killer = "you" if by is None else by.kind if attacker_seen else "something unseen"
             self.last_events.append(_event(
-                "death", id=target.id, kind=target.kind, at=at, killer=attacker.get("kind", "you"), seen=seen,
+                "death", id=target.id, kind=target.kind, at=at, killer=killer, seen=victim_seen,
             ))
 
     def _creature_attacks(self, creature: Creature, species: Species) -> None:
