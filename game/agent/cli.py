@@ -25,15 +25,25 @@ from .view import character_sheet, describe_all, look, pack_list, parse_action, 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if "words" in args:
+        _take_out_save(args)
     try:
         return args.run(args)
     except FileNotFoundError:
         print(f"Error: no run at {args.save}; start one with: new --seed N", file=sys.stderr)
     except OldSave as error:
-        print(f"Error: {error}. Start afresh with: new --seed N --force", file=sys.stderr)
+        print(f"Error: {args.save}: {error}. Start afresh with: new --seed N --force", file=sys.stderr)
     except (IllegalAction, BadSave, FileExistsError) as error:
         print(f"Error: {error}", file=sys.stderr)
     return 1
+
+
+def _take_out_save(args) -> None:
+    """REMAINDER also swallows a --save after the words. Ignoring it would read, or change, another run."""
+    parser = argparse.ArgumentParser(prog="python -m game", add_help=False, allow_abbrev=False)
+    parser.add_argument("--save", type=Path, default=args.save)
+    found, words = parser.parse_known_args([word for word in args.words if word != "--"])
+    args.save, args.words = found.save, words
 
 
 def _parser() -> argparse.ArgumentParser:

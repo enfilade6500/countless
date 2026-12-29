@@ -344,6 +344,22 @@ def test_looking_from_the_command_line_takes_no_turn(cli, tmp_path):
     assert (tmp_path / "run.json").read_text() == before
 
 
+@pytest.mark.parametrize("after", [["--save", "FILE"], ["--save=FILE"]])
+def test_the_save_may_be_named_after_the_words(after, tmp_path, monkeypatch):
+    """It was once ignored there, and the command went to the default run instead."""
+    monkeypatch.chdir(tmp_path)
+    named = tmp_path / "named.json"
+    after = [word.replace("FILE", str(named)) for word in after]
+    assert main(["new", "--seed", "7"]) == 0
+    assert main(["new", "--seed", "8", "--save", str(named)]) == 0
+    default = (tmp_path / "saves/run.json").read_bytes()
+    assert main(["debug", "teleport", "-40", "12", *after]) == 0
+    assert (load(named).player.x, load(named).player.y) == (-40, 12)
+    assert (tmp_path / "saves/run.json").read_bytes() == default
+    (tmp_path / "saves/run.json").unlink()
+    assert main(["look", "-300", "40", *after]) == 0
+
+
 def test_jumping_between_worlds_and_waking_up(cli):
     cli("new", "--seed", "7")
     assert "World 1," in cli("next")[1]
