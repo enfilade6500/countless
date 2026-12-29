@@ -460,7 +460,7 @@ class ForagerBot(ExplorerBot):
         super()._learn(view)
         for event in view["events"]:
             if event["type"] == "eat":
-                brought = event["healed"] - event["damage"]
+                brought = event["healing"] - event["damage"]
                 self.healing[event["item"]] = max(brought, self.healing.get(event["item"], brought))
             elif event["type"] == "gather":
                 thing = view["world"]["number"], event["name"]

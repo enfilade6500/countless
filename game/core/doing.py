@@ -205,7 +205,8 @@ def _gather(game, x: int, y: int) -> None:
         character.work = (*here, done)
         game.tell("work", name=material.name, at=(x, y), done=done, needed=needed)
         return
-    character.work = None
+    if needed > 1:  # what is picked in passing does not end a longer job
+        character.work = None
     skill = character.level(craft)
     count = {"woodcutting": 3, "quarrying": 2, "foraging": 1}[craft] + skill // 3
     if material.form in ("ground", "rough"):
@@ -232,9 +233,11 @@ def _eat(game, item: str) -> None:
     game.character.felt[thing] = 1
     meet(game, thing, field_of(material.form), 6, 3)
     harm = 3 * material.harm if material.element != "thorns" else 0
-    healed = min(player.max_hp - player.hp, 0 if harm else material.food + 5 * material.mend)
-    player.hp = max(0, player.hp + healed - harm)
-    game.tell("eat", item=item, name=material.name, healed=healed, damage=harm)
+    # It does its good slowly, and more of it at once is no better. So it is no help in the middle of a fight.
+    healing = 0 if harm else material.food + 5 * material.mend
+    game.character.mending = max(game.character.mending, healing)
+    player.hp = max(0, player.hp - harm)
+    game.tell("eat", item=item, name=material.name, healing=healing, damage=harm)
     if not player.alive:
         game.tell("death", id=0, at=(player.x, player.y), killer=material.name)
 

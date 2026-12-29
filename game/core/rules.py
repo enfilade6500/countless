@@ -18,6 +18,7 @@ PORTAL_CHANCE = 4  # one chunk in this many has a portal
 HIT_PERCENT = 75
 PLAYER_DAMAGE = (2, 5)
 PLAYER_REGEN = 8  # turns per health point
+MENDING = 3  # the same for what food gives
 
 # The creatures of home. Those of other worlds are made up in worlds.py.
 KINDS = {

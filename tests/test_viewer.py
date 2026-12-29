@@ -425,7 +425,7 @@ def test_files_that_are_not_recordings_are_refused(path, text):
         read(path)
 
 
-@pytest.mark.parametrize("number", [0, 1, 6, 10])
+@pytest.mark.parametrize("number", [0, 2, 6, 10])
 def test_the_full_view_adds_only_what_is_hidden(number):
     game = settle_at(700)
     if number:
@@ -679,7 +679,7 @@ def test_nothing_hidden_changes_the_picture(number, path, pygame_ready):
         game.debug("world", number)
         game.last_events.clear()
     before = pixels(screen)
-    hidden = [(x, y) for y in range(8, 25) for x in range(4, 29)
+    hidden = [(x, y) for y in range(-10, 43) for x in range(-10, 43)
               if game.is_free(x, y) and not game.window("seen", x, y, 1, 1)[0, 0]]
     assert len(hidden) > 5
     lair = next(place for place in hidden if game.is_free(*place, game.nature.species["goblin"]))
@@ -687,7 +687,8 @@ def test_nothing_hidden_changes_the_picture(number, path, pygame_ready):
     game.last_events.clear()
     hidden.remove(lair)
     for x, y in hidden:
-        game.chunks[x // 32, y // 32].tiles_grid[y % 32, x % 32] = 0
+        if not game.creature_at(x, y):
+            game.chunks[x // 32, y // 32].tiles_grid[y % 32, x % 32] = 0
     assert pixels(screen) == before
     replaying = ReplayScreen(Playback(1, []), "x")
     without = pixels(replaying)
@@ -998,7 +999,9 @@ def test_tab_goes_round_what_is_worth_a_look(path):
     session.debug("teleport", 15, 16)  # off the portal, which then is worth a look itself
     view = session.view
     stops = sights(view)
-    creatures = [(c["x"], c["y"]) for c in view["creatures"]]
+    left, top, tiles = view["map"]["left"], view["map"]["top"], view["map"]["tiles"]
+    creatures = [(c["x"], c["y"]) for c in view["creatures"]  # those further off are not on this map
+                 if 0 <= c["x"] - left < len(tiles[0]) and 0 <= c["y"] - top < len(tiles)]
     assert stops[: len(creatures)] == creatures and stops[len(creatures)] == (16, 16)
     assert len(stops) == len(set(stops)) > len(creatures) + 2
     cursor = Cursor(view)

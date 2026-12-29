@@ -417,9 +417,9 @@ def test_things_in_words():
         {"type": "gather", "item": "0:0", "name": "granite", "at": (1, 2), "count": 3, "left": 2},
         {"type": "take", "item": "0:0", "name": "granite", "count": 3},
         {"type": "drop", "item": "0:0", "name": "granite", "count": 1},
-        {"type": "eat", "item": "1:8", "name": "duskcap", "healed": 3, "damage": 0},
-        {"type": "eat", "item": "1:8", "name": "duskcap", "healed": 0, "damage": 0},
-        {"type": "eat", "item": "1:8", "name": "duskcap", "healed": 0, "damage": 3},
+        {"type": "eat", "item": "1:8", "name": "duskcap", "healing": 3, "damage": 0},
+        {"type": "eat", "item": "1:8", "name": "duskcap", "healing": 0, "damage": 0},
+        {"type": "eat", "item": "1:8", "name": "duskcap", "healing": 0, "damage": 3},
         {"type": "study", "name": "grey ox", "at": (1, 2), "now": "familiar"},
         {"type": "skill", "name": "botany", "value": 3}, {"type": "stat", "name": "wits", "value": 6},
     ])
@@ -431,7 +431,7 @@ def test_things_in_words():
         "You gather 3 x granite; 2 would not fit in your pack and lie at your feet.",
         "You take 3 x granite.",
         "You drop 1 x granite.",
-        "You eat some duskcap. It heals you for 3.",
+        "You eat some duskcap. You feel it doing you good.",
         "You eat some duskcap. Nothing much happens.",
         "You eat some duskcap. It makes you ill: you lose 3.",
         "You study the grey ox. It is familiar.",
@@ -461,7 +461,7 @@ Skills:
   mycology 1: knowing fungi
 You see 41 cells far, and can study things up to 12 away.
 You carry 36.5 kg of the 35 kg you can carry with ease; the load slows you down."""
-    game.character.met["cave rock"] = 4
+    game.character.met["cave rock"] = 9
     assert pack_list(observe(game)) == """\
 You carry 36.5 kg of the 35 kg you can carry with ease; the load slows you down.
   14 x cave rock, 35 kg (soft, 2.5 kg a piece)

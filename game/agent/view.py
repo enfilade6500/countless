@@ -215,7 +215,7 @@ def describe(event: dict) -> str | None:
         case "take" | "drop" as verb:
             return f"You {verb} {event['count']} x {event['name']}."
         case "eat":
-            felt = f"It heals you for {event['healed']}." if event["healed"] else "Nothing much happens."
+            felt = "You feel it doing you good." if event["healing"] else "Nothing much happens."
             if event["damage"]:
                 felt = f"It makes you ill: you lose {event['damage']}."
             return f"You eat some {event['name']}. {felt}"

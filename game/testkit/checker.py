@@ -107,6 +107,8 @@ def _check_character(game: Game) -> list[str]:
     problems += held
     if not held and doing.load(game) > 2 * c.capacity() and not _was_given(game):
         problems.append(f"the pack weighs {doing.load(game)}, and nobody can carry more than {2 * c.capacity()}")
+    if not _whole(c.mending) or not 0 <= c.mending <= 50:
+        problems.append(f"the health still to come from food is {c.mending!r}")
     return problems + _check_work(game)
 
 

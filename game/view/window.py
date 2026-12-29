@@ -14,7 +14,7 @@ from .keys import Held
 from .layout import SMALLEST, ZOOMS, arrange
 from .look import LEAP, STRIDES, Cursor, describe
 from .pages import CHOICES, NOBODY, sentence
-from .playback import Playback, full_view, with_looks
+from .playback import Playback, full_view
 from .session import Session, new_seed
 from .tiles import MARGIN
 
@@ -339,7 +339,7 @@ class PlayScreen(Screen):
 
     def view(self, columns, rows, at=None):
         game = self.session.game
-        return with_looks(game, observe(game, columns, rows, at))
+        return observe(game, columns, rows, at)
 
     def scene(self, columns, rows):
         session = self.session
@@ -465,7 +465,7 @@ class ReplayScreen(Screen):
 
     def view(self, columns, rows, at=None):
         game = self.playback.game
-        return with_looks(game, (full_view if self.full else observe)(game, columns, rows, at))
+        return (full_view if self.full else observe)(game, columns, rows, at)
 
     def scene(self, columns, rows):
         p = self.playback

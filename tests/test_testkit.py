@@ -87,6 +87,7 @@ def _pile(g, index, pile):
 
 
 BROKEN = {
+    "endless food": (lambda g: setattr(g.character, "mending", 99), "health still to come from food is 99"),
     "in a wall": (lambda g: g.chunks[0, 0].tiles.__setitem__(cell_index(3, 0), WALL),
                   "is in cave rock, where it cannot go"),
     "wrong cell": (_move_cell, "under the wrong cell"),

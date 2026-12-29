@@ -8,9 +8,19 @@ import pytest
 
 import game.core.worlds as worlds
 from game.core import BACKGROUNDS, Game, IllegalAction, copy, doing, examine, load, observe, replay, save
-from game.core.character import MOST, SKILLS, STATS, STUDIED_OUT, Character, next_point
+from game.core.character import (
+    MOST,
+    SKILLS,
+    STATS,
+    STUDIED_OUT,
+    TELLS_ALL,
+    TELLS_EFFECT,
+    TELLS_MAKE,
+    Character,
+    next_point,
+)
 from game.core.kinds import Material, Species, craft_of, toughness
-from game.core.rules import CHUNK, SIGHT
+from game.core.rules import CHUNK, MENDING, SIGHT
 from game.core.state import DIRECTIONS, FLOOR, PORTAL, cell_index
 from game.core.worlds import _BASE, GOBLIN, SOLID, THIN, Biome, Nature, _finish, nature
 from game.testkit import BOTS, Checker, check
@@ -263,13 +273,13 @@ def test_progress_is_kept_while_nothing_else_is_gathered():
 
 
 @pytest.mark.parametrize("other", ["s", "here"])
-def test_progress_is_lost_by_gathering_something_else(other):
+def test_progress_is_lost_by_another_long_job_but_not_by_picking_in_passing(other):
     game = plain(e="ironwood", s="granite", here="loam")
     game.step(("gather", "e"))
     game.step(("gather", other))
-    assert game.character.work == ((PLACE, 10, 11, 3) if other == "s" else None)
+    assert game.character.work == ((PLACE, 10, 11, 3) if other == "s" else (PLACE, 11, 10, 3))
     game.step(("gather", "e"))
-    assert begun(game) == 3
+    assert begun(game) == (3 if other == "s" else 6)
 
 
 def test_a_wall_drawn_anew_has_not_been_worked_on():
@@ -433,8 +443,9 @@ def test_what_eating_does(thing, change):
     game.debug("give", ITEMS[thing], 2)
     assert observe(game)["pack"][0]["effect"] is None and observe(game)["pack"][0]["edible"]
     event = game.step(("eat", ITEMS[thing]))[0]
-    assert (event["type"], event["healed"], event["damage"]) == ("eat", max(0, change), max(0, -change))
-    assert game.player.hp == 10 + change and game.character.pack == {ITEMS[thing]: 1}
+    assert (event["type"], event["healing"], event["damage"]) == ("eat", max(0, change), max(0, -change))
+    assert game.player.hp == 10 + min(0, change) and game.character.mending == max(0, change)
+    assert game.character.pack == {ITEMS[thing]: 1}
     effect = {"healfern": "mends", "deathcap": "harms (spores)", "hazel": "slows"}.get(thing, "")
     assert observe(game)["pack"][0]["effect"] == effect  # one bite tells
     put(game, 11, 10, thing)
@@ -445,8 +456,27 @@ def test_eating_heals_no_further_than_full_health():
     game = plain()
     game.debug("hp", 19)
     game.debug("give", ITEMS["healfern"], 2)
-    assert [game.step(("eat", ITEMS["healfern"]))[0]["healed"] for _ in range(2)] == [1, 0]
-    assert game.player.hp == 20 and game.character.pack == {}
+    for _ in range(2):
+        game.step(("eat", ITEMS["healfern"]))
+    for _ in range(30):
+        game.step(("wait",))
+    assert game.player.hp == 20 and game.character.pack == {} and game.character.mending == 0
+
+
+def test_food_does_its_good_slowly_and_more_at_once_is_no_better():
+    game = plain()
+    game.debug("hp", 5)
+    game.debug("give", ITEMS["healfern"], 3)
+    for _ in range(3):
+        game.step(("eat", ITEMS["healfern"]))
+    hp, turns = [game.player.hp], 0
+    while game.character.mending:
+        game.step(("wait",))
+        hp.append(game.player.hp)
+        turns += 1
+    assert set(b - a for a, b in zip(hp, hp[1:], strict=False)) == {0, 1}
+    assert game.player.hp <= 5 + 6 + 3 and turns >= 4 * MENDING  # one bite's worth, and what was digested meanwhile
+    assert copy(game).fingerprint() == game.fingerprint()
 
 
 def test_a_last_meal(tmp_path):
@@ -488,7 +518,7 @@ def test_studying_wears_out():
     told = []
     while ("study", 11, 10) in game.legal_actions():
         told.append(the(game.step(("study", 11, 10)), "study")["now"])
-    assert told == ["new to you"] * 2 + ["well known to you"] * 5
+    assert told == ["new to you"] * 2 + ["familiar"] * 5  # not enough to tell what it does
     assert game.character.met == {f"{PLACE}:oak": 28} and game.character.practice == {"forestry": 28}
     refused(game, ("study", 11, 10), "watching oak teaches you nothing more")
     assert STUDIED_OUT == 25
@@ -535,8 +565,9 @@ def test_facts_and_effects_come_at_the_right_understanding_and_never_earlier(by)
         "oak": ("forestry", ["very soft", "1.6 kg a piece", "burns well"], ""),
         "obsidian": ("mineralogy", ["firm", "2.4 kg a piece", "takes a very fine edge"], ""),
     }
-    words = {0: "strange to you", 1: "new to you", 2: "new to you", 3: "familiar", 4: "familiar",
-             5: "well known to you", 7: "well known to you", 8: "something you know inside out"}
+    words = {0: "strange to you", 1: "new to you", 2: "new to you", 3: "familiar", 4: "familiar", 8: "familiar",
+             9: "well known to you", 10: "well known to you", 11: "something you know inside out",
+             12: "something you know inside out"}
     for thing, (field, expected, effect) in facts.items():
         game.character.pack = {ITEMS[thing]: 1}
         thing_key = game.nature.keys[CODES[thing]]
@@ -549,8 +580,8 @@ def test_facts_and_effects_come_at_the_right_understanding_and_never_earlier(by)
                 game.character.met, game.character.practice = {thing_key: understanding**2}, {}
             ground = told_of(game, thing)
             assert ground["known"] == word, (thing, understanding)
-            assert ground["facts"] == (expected if understanding >= 2 else []), (thing, understanding)
-            assert ground["effect"] == (effect if understanding >= 5 else None), (thing, understanding)
+            assert ground["facts"] == (expected if understanding >= TELLS_MAKE else []), (thing, understanding)
+            assert ground["effect"] == (effect if understanding >= TELLS_EFFECT else None), (thing, understanding)
         # Knowing another field or another thing helps nothing.
         game.character.met, game.character.practice = {"granite": 100}, {"soil lore": 9999}
         assert told_of(game, thing)["facts"] == [] and told_of(game, thing)["effect"] is None
@@ -560,13 +591,13 @@ def test_what_a_creature_tells():
     game = plain()
     game.debug("spawn", "dun ox", 18, 10)
     expected = []
-    for understanding in range(9):
+    for understanding in range(13):
         game.character.met = {f"{PLACE}:dun ox": understanding**2}
-        if understanding == 2:
+        if understanding == TELLS_MAKE:
             expected = ["minds its own business until it is hurt"]
-        if understanding == 5:
+        if understanding == TELLS_EFFECT:
             expected += ["hits for up to 6 from a distance", "hunts by scent", "heals by what it takes"]
-        if understanding == 7:
+        if understanding == TELLS_ALL:
             expected += ["not hurt by cold, heat", "preys on the goblin"]
         assert observe(game)["creatures"][0]["facts"] == expected, understanding
 

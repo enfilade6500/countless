@@ -20,6 +20,7 @@ from .rules import (
     CHASE_RANGE,
     CHUNK,
     HIT_PERCENT,
+    MENDING,
     PLAYER_DAMAGE,
     QUIET_WAKING,
     SIGHT,
@@ -120,7 +121,7 @@ class Game:
                 self._enter_portal()
             case ("respawn",):
                 x, y = self._waking_place()
-                player.hp = player.max_hp
+                player.hp, self.character.mending = player.max_hp, 0
                 self._place_player(x, y, self.turn)
                 self._scatter()
                 events.append(_event("respawn", at=(x, y)))
@@ -204,6 +205,10 @@ class Game:
         regen = self.nature.regen
         if player.alive and regen and self.turn % regen == 0 and player.hp < player.max_hp:
             player.hp += 1
+        character = self.character
+        if player.alive and character.mending and self.turn % MENDING == 0:
+            character.mending -= 1
+            player.hp = min(player.max_hp, player.hp + 1)
 
     def _feel_the_ground(self) -> None:
         """What the player stands on harms or mends. Having felt it, the player knows it."""

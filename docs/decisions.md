@@ -70,7 +70,7 @@ The consequence is that nothing happens between frozen chunks: no migration, no 
 
 **All skills are lines in one table**, `SKILLS` in `character.py`. Each names the base stat it draws on and exercises. A skill's level is the square root of its practice, so the first levels come fast. The effort a base stat needs grows with its square and is counted across all its skills.
 
-**Understanding is one number for each thing:** twice the level in its field, plus the square root of the experience with it, adjusted by wits. At 2 one can tell what a thing is like, at 5 what it does. Having felt an effect tells it at once.
+**Understanding is one number for each thing:** twice the level in its field, plus the square root of the experience with it, adjusted by wits. At 3 one can tell what a thing is like, at 9 what it does, at 11 the rest. Studying a thing to the end gives 5, so that alone never tells its effect: it takes some skill in the field as well. Having felt or tasted it tells at once.
 
 **Granite is granite everywhere, a plant is not.** Experience with rocks and soils counts in every world. Plants and creatures belong to their world, even if two worlds happen to use the same name.
 
@@ -78,11 +78,19 @@ The consequence is that nothing happens between frozen chunks: no migration, no 
 
 **An item is a piece of a material of some world**, written "world:code". It needs no record of its own: what it is like is worked out from there. How hard, heavy, keen or flammable it is will decide what crafting can do with it.
 
+**A thing teaches its field only so much.** After 25 experience with it, it adds nothing more to the field, however it is met. Otherwise eating one weed over and over made a botanist.
+
+**Food heals slowly**, a point every three turns, and more at once is no better. So herbs are for resting, not for fighting.
+
+**One long job at a time.** Starting on another tree or rock loses the progress on the first. Picking a flower in passing does not.
+
 **Gathering changes the land.** A felled tree or broken rock leaves the bare ground of its biome. This only ever opens ways, so the land stays connected.
 
 **A load up to the capacity costs nothing**, up to twice that slows every step, and beyond that nothing fits.
 
 **Who the player was is the first entry in the log**, so recordings need nothing else to be exact.
+
+**One sees past thin cover.** Rock and walls block sight. A tree or tall grass blocks it only where at least 3 of the 8 cells around it are opaque too. So a meadow with scattered trees is open, and a wood hides what is in it. One who stands in a thicket is seen from further than they see.
 
 **All that is seen is alive.** One sees up to 60 cells, so the 5 x 5 chunks around the player are active. Creatures still notice only from nearby.
 
@@ -154,16 +162,18 @@ Turns per second on one core of a shared cloud machine, CPython 3.13, from `pyth
 
 | Situation | Turns per second |
 | --- | --- |
-| Walking and fighting, at home | 13,700 |
-| The same, in 10 other worlds | 6,200 |
-| The slowest of those | 4,000 |
-| With a fingerprint every turn, at home | 8,500 |
-| With the player's view every turn, at home | 8,000 |
-| Hunted by 20 creatures, always moving | 7,300 |
-| A batch game: random bot, checked every turn | 3,900 |
-| A batch game: explorer bot, checked every turn | 2,100 |
-| Standing still, fingerprint every turn, 9 chunks explored | 18,300 |
-| The same, 1,089 chunks explored | 16,300 |
+| Walking and fighting, at home | 4,300 |
+| The same, in 10 other worlds | 1,700 |
+| The slowest of those | 1,600 |
+| With a fingerprint every turn, at home | 3,000 |
+| With the player's view every turn, at home | 3,400 |
+| Hunted by 20 creatures, always moving | 5,400 |
+| A batch game: random bot, checked every turn | 1,000 |
+| A batch game: explorer bot, checked every turn | 900 |
+| Standing still, fingerprint every turn, 25 chunks explored | 7,000 |
+| The same, 1,132 chunks explored | 5,200 |
+
+Long sight cost a good deal, because all that is seen is alive: 25 chunks act, not 9. If bots ever need more, let unaware creatures far from the player act every other turn; an estimate puts that at a third less work in crowded worlds.
 
 Other worlds are slower because more creatures live there, one sees further, and land takes about a millisecond a chunk to make. The turn step has no single hot spot left.
 

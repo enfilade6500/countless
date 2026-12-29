@@ -9,7 +9,7 @@ from pathlib import Path
 
 from game.agent.view import describe_all
 from game.core import Game, copy, observe
-from game.core.observe import describe_creature, describe_item, describe_material
+from game.core.observe import describe_creature, describe_material
 from game.core.replay import apply
 from game.core.rules import CHUNK
 from game.core.save import FORMAT
@@ -171,13 +171,6 @@ class Playback:
         if not reached:
             return None, f"No checkpoint reached yet, of {total}"
         return True, f"Matches so far ({reached} of {total} {checkpoints})"
-
-
-def with_looks(game: Game, view: dict) -> dict:
-    """The view with the form and colours of what lies about, which `observe` names only."""
-    for pile in view["piles"]:
-        pile["items"] = [describe_item(game, item["item"], item["count"]) for item in pile["items"]]
-    return view
 
 
 def full_view(game: Game, width: int, height: int, at: tuple[int, int] | None = None) -> dict:

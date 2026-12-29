@@ -2,7 +2,7 @@
 
 A turn-based 2D open-world roguelike in Python whose rules run with no window open, so a person, a script and an LLM can all drive the same game.
 
-You start in a plain cave, standing on a portal. Beyond it are limitless generated worlds, each with its own laws, terrain, substances and creatures. Nothing is scaled to you, and nothing warns you. Characters, items, crafting and magic are still to come; see `docs/vision.md`.
+You start in a plain cave, standing on a portal. Beyond it are limitless generated worlds, each with its own laws, terrain, substances and creatures. Nothing is scaled to you, and nothing warns you. You see far, gather wood, stone and plants, and get better at what you do. Crafting and magic are still to come; see `docs/vision.md`.
 
 ## Play it
 
@@ -35,7 +35,7 @@ python -m game.view play --seed 7 --save saves/mine.json
 python -m game.view replay saves/run.json   # watch a run again; also takes tests/replays/*.json
 ```
 
-Move with the arrows, the numpad or `h j k l`, and diagonally with `y u b n`. Enter steps into a portal, and `>` and `<` jump to the next and previous world for playtesting. Point the mouse at anything, or press `x`, to look at it from afar. Press `?` for all keys. The run is the same file the text commands use, so you can take over from an LLM, or watch it play while the window is open.
+Move with the arrows, the numpad or `h j k l`, and diagonally with `y u b n`. Enter steps into a portal, and `>` and `<` jump to the next and previous world for playtesting. Point the mouse at anything, or press `x`, to look at it from afar; there `a` changes how far each step goes. `g` and a direction gathers, `i` shows your pack and `c` your stats and skills. Press `?` for all keys. The run is the same file the text commands use, so you can take over from an LLM, or watch it play while the window is open.
 
 ## Use it from code
 

@@ -44,9 +44,9 @@ BACKGROUNDS = {
 }
 
 # How much understanding it takes to tell something about a thing by itself.
-TELLS_MAKE = 2  # how hard, how heavy, whether it burns or can be eaten; the temper of a creature
-TELLS_EFFECT = 5  # whether it harms or mends; how hard a creature hits
-TELLS_ALL = 7  # what a creature fears nothing of, and what it eats
+TELLS_MAKE = 3  # how hard, how heavy, whether it burns or can be eaten; the temper of a creature
+TELLS_EFFECT = 9  # whether it harms or mends; how hard a creature hits
+TELLS_ALL = 11  # what a creature fears nothing of, and what it eats
 STUDIED_OUT = 25  # with this much experience of a thing, it teaches nothing more about its field
 
 
@@ -60,6 +60,7 @@ class Character:
     felt: dict[str, int] = field(default_factory=dict)  # things whose effect the player has had; a set, in order
     pack: dict[str, int] = field(default_factory=dict)  # how many of each item
     work: tuple[int, int, int, int] | None = None  # world, x, y and what is done of a job not finished
+    mending: int = 0  # health still to come from what was eaten
 
     def level(self, skill: str) -> int:
         return isqrt(self.practice.get(skill, 0) // 10)
@@ -98,15 +99,15 @@ class Character:
         return [
             self.background, [self.stats[s] for s in STATS], [self.effort[s] for s in STATS],
             sorted(self.practice.items()), sorted(self.met.items()), sorted(self.felt), sorted(self.pack.items()),
-            self.work,
+            self.work, self.mending,
         ]
 
     @classmethod
     def from_list(cls, data: list) -> "Character":
-        background, stats, effort, practice, met, felt, pack, work = data
+        background, stats, effort, practice, met, felt, pack, work, mending = data
         return cls(
             background, dict(zip(STATS, stats, strict=True)), dict(zip(STATS, effort, strict=True)),
-            dict(practice), dict(met), dict.fromkeys(felt, 1), dict(pack), work and tuple(work),
+            dict(practice), dict(met), dict.fromkeys(felt, 1), dict(pack), work and tuple(work), mending,
         )
 
 
@@ -126,7 +127,9 @@ def begin(background: str) -> Character:
 
 
 def familiarity(understanding: int) -> str:
-    for limit, word in ((1, "strange to you"), (3, "new to you"), (5, "familiar"), (8, "well known to you")):
+    for limit, word in (
+        (1, "strange to you"), (TELLS_MAKE, "new to you"), (TELLS_EFFECT, "familiar"), (TELLS_ALL, "well known to you"),
+    ):
         if understanding < limit:
             return word
     return "something you know inside out"
