@@ -16,6 +16,10 @@ class BadSave(ValueError):
     """The file is not a save this version can read."""
 
 
+class OldSave(BadSave):
+    """A sound save, but from before the format changed."""
+
+
 def to_dict(game: Game) -> dict:
     p = game.player
     return {
@@ -55,6 +59,8 @@ def _world_to_dict(world: World) -> dict:
 def from_dict(data: dict) -> Game:
     found = data.get("format") if isinstance(data, dict) else None
     if found != FORMAT:
+        if type(found) is int and found < FORMAT:
+            raise OldSave("this run was saved by an older version of the game, which this one cannot continue")
         raise BadSave(f"this version reads save format {FORMAT}, not {found!r}")
     try:
         game = _build(data)

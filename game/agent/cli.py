@@ -3,6 +3,8 @@
 python -m game new --seed 7             start a run
 python -m game act "move n" "move e 5"  play turns; stops early if something happens
 python -m game view                     look again without playing
+python -m game next                     for playtesting: jump to the next world
+python -m game prev                     and to the previous one
 python -m game debug teleport 40 12     change the state directly
 python -m game play                     play in a loop, one action per line
 
@@ -13,7 +15,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from game.core import BadSave, Game, IllegalAction, load, observe, save
+from game.core import BadSave, Game, IllegalAction, OldSave, load, observe, save
 from game.core.state import PLAYER_ID
 
 from .view import describe_all, parse_action, render
@@ -25,6 +27,8 @@ def main(argv: list[str] | None = None) -> int:
         return args.run(args)
     except FileNotFoundError:
         print(f"Error: no run at {args.save}; start one with: new --seed N", file=sys.stderr)
+    except OldSave as error:
+        print(f"Error: {error}. Start afresh with: new --seed N --force", file=sys.stderr)
     except (IllegalAction, BadSave, FileExistsError) as error:
         print(f"Error: {error}", file=sys.stderr)
     return 1
@@ -50,9 +54,13 @@ def _parser() -> argparse.ArgumentParser:
                      help='such as "move ne", "attack w", wait or "move e 5"')
     act.set_defaults(run=_act)
 
+    for word, by in (("next", 1), ("prev", -1)):
+        jump = commands.add_parser(word, parents=[shared], help=f"jump to the {_WORDS[by]} world (playtesting)")
+        jump.set_defaults(run=_jump, by=by)
+
     debug = commands.add_parser(
         "debug", parents=[shared],
-        help="teleport X Y | spawn KIND X Y [HP ALERT] | remove X Y | "
+        help="world N | teleport X Y | spawn KIND X Y [HP ALERT] | remove X Y | "
              'tiles X Y "##..#" | reveal | forget | hp N | die',
     )
     # REMAINDER, so that a negative coordinate is not taken for an option.
@@ -61,6 +69,9 @@ def _parser() -> argparse.ArgumentParser:
 
     commands.add_parser("play", parents=[shared], help="play in a loop").set_defaults(run=_play)
     return parser
+
+
+_WORDS = {1: "next", -1: "previous"}
 
 
 def _new(args) -> int:
@@ -118,8 +129,12 @@ def _surprise(action: tuple, view: dict, met: set[int]) -> str | None:
     if not view["alive"]:
         return "you died"
     for event in view["events"]:
-        if event["type"] == "death":
+        if event["type"] == "death" and event.get("killer", "you") == "you":
             return f"the {event['kind']} #{event['id']} died"
+        if event["type"] == "travel":
+            return f"you are in another world, {event['name']}"
+        if event["type"] == "harm":
+            return f"the {event['material']} hurt you"
     for creature in view["creatures"]:
         if creature["id"] not in met:
             return f"a {creature['kind']} #{creature['id']} came into view"
@@ -140,6 +155,14 @@ def _debug(args) -> int:
     return 0
 
 
+def _jump(args) -> int:
+    game = load(args.save)
+    game.debug("world", game.world.number + args.by)
+    save(game, args.save)
+    print(render(observe(game)))
+    return 0
+
+
 def _number_or_word(word: str) -> int | str:
     try:
         return int(word)
@@ -150,16 +173,20 @@ def _number_or_word(word: str) -> int | str:
 def _play(args) -> int:
     game = load(args.save)
     print(render(observe(game)))
-    while game.player.alive:
+    while True:
         try:
-            line = input('Action ("quit" to stop): ').strip()
+            line = input('Action (or "next", "prev" world, "quit"): ').strip()
         except (EOFError, KeyboardInterrupt):
             break
         if line in ("quit", "q"):
             break
         try:
-            action, count = parse_action(line)
-            told, stop = play_plan(game, [action] * count)
+            if line in ("next", "prev"):
+                game.debug("world", game.world.number + (1 if line == "next" else -1))
+                told, stop = None, None
+            else:
+                action, count = parse_action(line)
+                told, stop = play_plan(game, [action] * count)
         except IllegalAction as error:
             print(f"Not possible: {error}")
             continue

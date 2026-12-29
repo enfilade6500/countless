@@ -6,9 +6,15 @@ from game.core.state import DIRECTIONS, PLAYER_ID
 
 def render(seen: dict, told: list[str] | None = None) -> str:
     """The whole view. `told` replaces the last turn's events, to cover several turns."""
-    lines = [f"Turn {seen['turn']}   HP {seen['hp']}/{seen['max_hp']}   Position x={seen['x']} y={seen['y']}"]
+    world = seen["world"]
+    lines = [
+        f"Turn {seen['turn']}   HP {seen['hp']}/{seen['max_hp']}   Position x={seen['x']} y={seen['y']}",
+        f"World {world['number']}, {world['name']}: {seen['place']}",
+    ]
     lines += _map(seen)
     lines.append("Nearby: " + (_nearby(seen) or "no creatures in sight"))
+    looks = dict.fromkeys(c["look"] for c in seen["creatures"])  # each kind once, the nearest first
+    lines += [f"  You see {look}." for look in list(looks)[:3]]
     if seen["alive"]:
         lines.append("Clear steps: " + _clear_steps(seen))
     if told is None:
@@ -19,7 +25,7 @@ def render(seen: dict, told: list[str] | None = None) -> str:
     if seen["alive"]:
         lines.append("Actions: " + _actions(seen["legal_actions"]))
     else:
-        lines.append("You are dead. The run is over.")
+        lines.append("You are dead. Actions: respawn, to wake at this world's gate")
     return "\n".join(lines)
 
 
@@ -29,11 +35,11 @@ def _map(seen: dict) -> list[str]:
     rows = [list(row) for row in seen["map"]["rows"]]
     you = "@" if seen["alive"] else "%"
     legend = {you: "you" if seen["alive"] else "your body"}
-    legend |= {"#": "wall", ".": "floor in sight", ",": "floor remembered", " ": "unknown"}
+    legend |= _materials(seen)
     for c in seen["creatures"]:
         row, column = c["y"] - top, c["x"] - left
         if 0 <= row < len(rows) and 0 <= column < len(rows[0]):
-            rows[row][column] = glyph = c["kind"][0]
+            rows[row][column] = glyph = c["glyph"]
             legend[glyph] = c["kind"]
     rows[seen["y"] - top][seen["x"] - left] = you
 
@@ -46,6 +52,17 @@ def _map(seen: dict) -> list[str]:
     key = "   ".join(f"{'blank' if g == ' ' else g} {name}" for g, name in legend.items() if g in drawn)
     lines += [key, "x grows east, y grows south"]
     return lines
+
+
+def _materials(seen: dict) -> dict[str, str]:
+    """What each glyph of the map stands for, and what it does if the player has found out."""
+    legend = {".": "open ground in sight", ",": "the same, remembered", " ": "unknown"}
+    names: dict[str, list[str]] = {}
+    for m in seen["materials"].values():
+        if m["glyph"] != ".":
+            effect = {None: "", "": " (harmless)"}.get(m["effect"], f", which {m['effect']}")
+            names.setdefault(m["glyph"], []).append(m["name"] + ("" if m["glyph"] == ">" else effect))
+    return legend | {glyph: " or ".join(dict.fromkeys(words)) for glyph, words in names.items()}
 
 
 def _ruler(left: int, width: int, margin: int) -> str:
@@ -61,7 +78,8 @@ def _ruler(left: int, width: int, margin: int) -> str:
 
 
 def _clear_steps(seen: dict) -> str:
-    """How far one can walk each way over known floor. "+" means the unknown lies beyond."""
+    """How far one can walk each way over known ground. "+" means the unknown lies beyond."""
+    blocks = " " + "".join(m["glyph"] for m in seen["materials"].values() if not m["walk"])
     left, top, rows = seen["map"]["left"], seen["map"]["top"], seen["map"]["rows"]
     taken = {(c["x"], c["y"]) for c in seen["creatures"]}
     parts = []
@@ -71,7 +89,7 @@ def _clear_steps(seen: dict) -> str:
             row, column = y - top, x - left
             inside = 0 <= row < len(rows) and 0 <= column < len(rows[0])
             glyph = rows[row][column] if inside else " "
-            if glyph in " #" or (x, y) in taken:
+            if glyph in blocks or (x, y) in taken:
                 break
             steps, x, y = steps + 1, x + dx, y + dy
         parts.append(f"{name} {steps}{'+' if glyph == ' ' else ''}")
@@ -81,7 +99,7 @@ def _clear_steps(seen: dict) -> str:
 def _nearby(seen: dict) -> str:
     parts = []
     for c in seen["creatures"]:
-        mood = "hunting you" if c["alert"] else "unaware"
+        mood = {"hunting": "hunting you", "fleeing": "afraid of you"}.get(c["mood"], "unaware")
         where = offset(c["x"] - seen["x"], c["y"] - seen["y"])
         parts.append(f"{c['kind']} #{c['id']} HP {c['hp']}/{c['max_hp']}, {mood} ({where})")
     return "; ".join(parts)
@@ -119,14 +137,24 @@ def describe(event: dict) -> str | None:
                 victim = f"the {event['target_kind']} #{event['target']}"
             you = event["id"] == PLAYER_ID
             if event["damage"]:
-                return f"{who} {'hit' if you else 'hits'} {victim} for {event['damage']}."
+                afar = " from afar" if event.get("far") else ""
+                return f"{who} {'hit' if you else 'hits'} {victim}{afar} for {event['damage']}."
             return f"{who} {'miss' if you else 'misses'} {victim}."
         case "death":
             if event["id"] == PLAYER_ID:
-                return f"You die, killed by a {event['killer']}."
-            return f"{who} dies."
+                return f"You die, killed by the {event['killer']}."
+            by = event.get("killer", "you")
+            return f"{who} dies." if by == "you" else f"{who} is killed by the {by}."
         case "notice":
-            return f"{who} notices you."
+            return f"{who} notices you" + (" and takes fright." if event.get("flees") else ".")
+        case "harm":
+            return f"The {event['material']} hurts you for {event['damage']} ({event['element']})."
+        case "mend":
+            return f"The {event['material']} mends you."
+        case "travel":
+            return f"You step through, into {event['name']}."
+        case "respawn":
+            return "You wake at the gate."
         case "debug":
             return "Debug: " + " ".join(map(str, event["command"]))
     return None
@@ -135,8 +163,8 @@ def describe(event: dict) -> str | None:
 def parse_action(text: str) -> tuple[tuple, int]:
     """The action and how often to repeat it: "move north 3" gives ("move", "n"), 3."""
     match text.lower().split():
-        case ["wait"]:
-            return ("wait",), 1
+        case ["wait" | "enter" | "respawn" as verb]:
+            return (verb,), 1
         case ["wait", count] if _is_count(count):
             return ("wait",), int(count)
         case ["move" | "attack" as verb, name] if _direction(name):
@@ -144,7 +172,8 @@ def parse_action(text: str) -> tuple[tuple, int]:
         case ["move" | "attack" as verb, name, count] if _direction(name) and _is_count(count):
             return (verb, _direction(name)), int(count)
     raise IllegalAction(
-        f'unknown action "{text}"; use "wait", "move DIR" or "attack DIR", each in quotes, '
+        f'unknown action "{text}"; use "wait", "move DIR", "attack DIR", "enter" on a portal, or '
+        f'"respawn" when dead, each in quotes, '
         f'with a repeat count if you like ("move e 5"). DIR is one of {" ".join(DIRECTIONS)}'
     )
 
