@@ -95,20 +95,28 @@ class _Sheet:
         spread = 0.5 if square else 0.9
         place = self.rng.random((rows, columns, 2), np.float32) * spread + (1 - spread) / 2
         value = self.rng.random((rows, columns), np.float32)
-        cx, cy = np.floor(x).astype(int), np.floor(y).astype(int)
-        first = np.full(x.shape, 9.0, np.float32)
-        second, which = first.copy(), np.zeros(x.shape, np.float32)
+        cx, cy = np.floor(x), np.floor(y)
+        in_x, in_y = x - cx, y - cy
+        # Each pixel looks for the nearest stones among those of its own square and the eight around.
+        across = [np.mod(cx + i, columns).astype(np.intp) for i in (-1, 0, 1)]
+        down = [np.mod(cy + j, rows).astype(np.intp) * columns for j in (-1, 0, 1)]
+        place_x, place_y = place[..., 0].ravel(), place[..., 1].ravel()
+        first = np.full(x.shape, 81.0, np.float32)
+        second, stone = first.copy(), np.zeros(x.shape, np.intp)
         dx, dy = np.zeros(x.shape, np.float32), np.zeros(x.shape, np.float32)
-        for j in (-1, 0, 1):
-            for i in (-1, 0, 1):
-                at = place[(cy + j) % rows, (cx + i) % columns]
-                ox, oy = cx + i + at[..., 0] - x, cy + j + at[..., 1] - y
-                far = np.maximum(abs(ox), abs(oy)) if square else np.sqrt(ox * ox + oy * oy)
+        for j, along_y in enumerate(down, -1):
+            for i, along_x in enumerate(across, -1):
+                at = along_y + along_x
+                ox, oy = in_x - i - place_x.take(at), in_y - j - place_y.take(at)
+                far = np.maximum(abs(ox), abs(oy)) ** 2 if square else ox * ox + oy * oy
                 near = far < first
-                second = np.where(near, first, np.minimum(second, far))
-                first = np.where(near, far, first)
-                which = np.where(near, value[(cy + j) % rows, (cx + i) % columns], which)
-                dx, dy = np.where(near, -ox, dx), np.where(near, -oy, dy)
+                np.minimum(second, np.maximum(first, far), out=second)
+                np.minimum(first, far, out=first)
+                np.copyto(stone, at, where=near)
+                np.copyto(dx, ox, where=near)
+                np.copyto(dy, oy, where=near)
+        which = value.ravel().take(stone)
+        first, second = np.sqrt(first), np.sqrt(second)
         return second - first, which, dx, dy
 
     def strokes(self, count: int, length: float, wide: float, lean: tuple[float, float]) -> np.ndarray:

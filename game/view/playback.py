@@ -9,7 +9,7 @@ from pathlib import Path
 
 from game.agent.view import describe_all
 from game.core import Game, copy, observe
-from game.core.observe import describe_creature, describe_material
+from game.core.observe import describe_creature, describe_item, describe_material
 from game.core.replay import apply
 from game.core.rules import CHUNK
 from game.core.save import FORMAT
@@ -173,12 +173,19 @@ class Playback:
         return True, f"Matches so far ({reached} of {total} {checkpoints})"
 
 
-def full_view(game: Game, width: int, height: int) -> dict:
+def with_looks(game: Game, view: dict) -> dict:
+    """The view with the form and colours of what lies about, which `observe` names only."""
+    for pile in view["piles"]:
+        pile["items"] = [describe_item(game, item["item"], item["count"]) for item in pile["items"]]
+    return view
+
+
+def full_view(game: Game, width: int, height: int, at: tuple[int, int] | None = None) -> dict:
     """Like `observe`, plus everything generated that the player does not know. For debugging only.
 
     `map["hidden"]` holds the letters of the cells that are blank in `map["tiles"]`.
     """
-    view = observe(game, width, height)
+    view = observe(game, width, height, at)
     left, top = view["map"]["left"], view["map"]["top"]
     hidden, codes = [], set()
     for row, line in enumerate(view["map"]["tiles"]):

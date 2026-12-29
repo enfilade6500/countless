@@ -4,8 +4,9 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 SMALLEST = (480, 360)  # below this the picture is cut off rather than squeezed
-ZOOMS = range(-4, 9)
-ACROSS = 27  # cells that fit in the shorter side of the map; outdoors one sees up to 14 each way
+ZOOMS = range(-10, 9)
+ACROSS = 32  # cells that fit in the shorter side of the map, before zooming
+FEWEST_PIXELS = 7  # to a cell; on a large screen all that one can see then fits, some 120 cells across
 
 Rect = tuple[int, int, int, int]  # x, y, width, height
 
@@ -53,10 +54,11 @@ class Layout:
 
 
 def arrange(width: int, height: int, zoom: int = 0, replay: bool = False) -> Layout:
-    """Text and cells grow with the window, so a large or high-DPI one stays legible. Zoom adds to that."""
+    """Text and cells grow with the window, so a large or high-DPI one stays legible. Zooming in enlarges both;
+    zooming out leaves the text alone."""
     width, height = max(width, SMALLEST[0]), max(height, SMALLEST[1])
     scale = 1.15**zoom
-    text = round(max(16, min(width / 52, height / 38)) * scale)
+    text = round(max(16, min(width / 52, height / 38)) * max(1, scale))
     text = max(11, min(text, width // 40, height // 26))
     line, pad = round(text * 1.3), text // 2 + 2
 
@@ -64,7 +66,7 @@ def arrange(width: int, height: int, zoom: int = 0, replay: bool = False) -> Lay
     bar_height = 2 * line + 2 * pad if replay else 0
     log_height = 4 * line + 2 * pad
     map_width, map_height = width - side_width, height - bar_height - log_height
-    cell = max(10, round(max(16, min(map_width, map_height) / ACROSS) * scale))
+    cell = max(FEWEST_PIXELS, round(max(16, min(map_width, map_height) / ACROSS) * scale))
     return Layout(
         text=text,
         cell=cell,
