@@ -9,18 +9,15 @@ from pathlib import Path
 
 from game.agent.view import describe_all
 from game.core import Game, copy, observe
+from game.core.observe import describe_creature, describe_material
 from game.core.replay import apply
-from game.core.rules import CHUNK, KINDS
+from game.core.rules import CHUNK
 from game.core.save import FORMAT
-from game.core.state import WALL
 
 SPEEDS = (1, 2, 5, 10, 20, 50, 100, 300)  # log entries per second
 WORK = 300  # entries played per frame at most, so a long jump does not freeze the window
 SNAPSHOTS = 32  # copies of the game kept for going back; more would take too much memory
 NEAR = 50  # how far before the target of a jump back one more copy is kept
-
-# Two more kinds of cell, for the full state only. The others are in core/observe.py.
-HIDDEN_WALL, HIDDEN_FLOOR = "%", "'"
 
 
 class BadRecording(ValueError):
@@ -38,6 +35,8 @@ def read(path: Path) -> tuple[int, list, list]:
         raise BadRecording(f"{path} is not a recording: it has no seed and log")
     if not all(entry is None or (isinstance(entry, list) and entry) for entry in log):
         raise BadRecording(f"{path} has a damaged log")
+    if data.get("format", FORMAT) != FORMAT:
+        raise BadRecording(f"{path} was saved by another version of the game, whose worlds were different")
     checks = data.get("checkpoints", [])
     if data.get("format") == FORMAT and "fingerprint" in data:
         checks = [[len(log), data["fingerprint"]]]
@@ -58,6 +57,7 @@ class Playback:
         self.playing = False
         self.speed = 5
         self.messages: list[tuple[int, int, str]] = []  # (position, turn, text)
+        self.arrivals: list[tuple[int, dict]] = []  # (position, world), each time the player came to one
         self.expected = dict(checkpoints)
         self.matches: dict[int, bool] = {}  # checkpoints reached so far
         self.problem: str | None = None  # why the log cannot be played to its end
@@ -97,6 +97,8 @@ class Playback:
             self.game, self.position = copy(snapshot), place
             while self.messages and self.messages[-1][0] > place:
                 self.messages.pop()
+            while self.arrivals and self.arrivals[-1][0] > place:
+                self.arrivals.pop()
             # People step back several times in a row; make the next one short.
             self._near_at = target - NEAR
 
@@ -117,7 +119,15 @@ class Playback:
             self.playing = False
         return self.position != before
 
+    def arrived(self) -> dict | None:
+        """The world the player has just come to: shown while paused there, or for a second while playing."""
+        if not self.arrivals:
+            return None
+        position, world = self.arrivals[-1]
+        return world if self.position - position <= (self.speed if self.playing else 0) else None
+
     def _play_entry(self) -> None:
+        before = self.game.world.number
         try:
             events = apply(self.game, self.log[self.position])
         except ValueError as error:  # includes IllegalAction
@@ -125,6 +135,9 @@ class Playback:
             self.goal = self.end = self.position
             return
         self.position += 1
+        world = self.game.world.number
+        if world != before:
+            self.arrivals.append((self.position, {"number": world, "name": self.game.nature.name}))
         told = describe_all([event for event in events if event["seen"]])
         self.messages += [(self.position, self.game.turn, line) for line in told]
         self._check()
@@ -161,16 +174,24 @@ class Playback:
 
 
 def full_view(game: Game, width: int, height: int) -> dict:
-    """Like `observe`, plus everything generated that the player does not know. For debugging only."""
+    """Like `observe`, plus everything generated that the player does not know. For debugging only.
+
+    `map["hidden"]` holds the letters of the cells that are blank in `map["tiles"]`.
+    """
     view = observe(game, width, height)
     left, top = view["map"]["left"], view["map"]["top"]
-    for row, line in enumerate(view["map"]["rows"]):
-        cells = list(line)
-        for column, glyph in enumerate(cells):
-            tile = game.tile(left + column, top + row) if glyph == " " else None
-            if tile is not None:
-                cells[column] = HIDDEN_WALL if tile == WALL else HIDDEN_FLOOR
-        view["map"]["rows"][row] = "".join(cells)
+    hidden, codes = [], set()
+    for row, line in enumerate(view["map"]["tiles"]):
+        cells = [" "] * width
+        for column, letter in enumerate(line):
+            code = game.tile(left + column, top + row) if letter == " " else None
+            if code is not None:
+                cells[column] = chr(65 + code)
+                codes.add(code)
+        hidden.append("".join(cells))
+    view["map"]["hidden"] = hidden
+    for code in sorted(codes):
+        view["materials"].setdefault(chr(65 + code), describe_material(game, code))
 
     known = {c["id"] for c in view["creatures"]}
     for cy in range(top // CHUNK, (top + height - 1) // CHUNK + 1):
@@ -178,9 +199,6 @@ def full_view(game: Game, width: int, height: int) -> dict:
             chunk = game.chunks.get((cx, cy))
             for c in chunk.creatures_by_id() if chunk else ():
                 if c.id not in known and left <= c.x < left + width and top <= c.y < top + height:
-                    view["creatures"].append({
-                        "id": c.id, "kind": c.kind, "x": c.x, "y": c.y, "hp": c.hp,
-                        "max_hp": KINDS[c.kind]["hp"], "alert": c.alert > 0, "hidden": True,
-                    })
+                    view["creatures"].append({**describe_creature(game, c), "hidden": True})
     view["creatures"].sort(key=lambda c: (max(abs(c["x"] - view["x"]), abs(c["y"] - view["y"])), c["id"]))
     return view

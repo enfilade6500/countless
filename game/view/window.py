@@ -4,7 +4,9 @@ from time import monotonic
 
 import pygame as pg
 
+from game.agent.view import describe_all
 from game.core import observe
+from game.core.state import PLAYER_ID
 
 from . import draw, keys
 from .keys import Held
@@ -95,13 +97,28 @@ class PlayScreen(Screen):
 
     def __init__(self, session: Session):
         super().__init__()
+        self.banner: tuple[str, str] | None = None  # up from arriving in a world until the next key
         self.session = session
         self.next_seed = new_seed()  # chosen now, so that the death screen can show it
 
     def read_key(self, key, text, mod):
+        self.banner = None
         return keys.play_command(key, text, mod)
 
     def command(self, command, repeated=False):
+        before = self.session.view
+        going_on = self._carry_out(command, repeated)
+        return not self._look_up(before) and going_on
+
+    def _look_up(self, before: dict) -> bool:
+        """Announce the world if it is another one than before."""
+        world = self.session.view["world"]
+        if world["number"] == before["world"]["number"]:
+            return False
+        self.banner = _arrival(world)
+        return True
+
+    def _carry_out(self, command: tuple, repeated: bool) -> bool:
         session = self.session
         before = session.view
         if command == ("new",):
@@ -110,12 +127,19 @@ class PlayScreen(Screen):
                 self.next_seed = new_seed()
                 self.scroll = 0
             return False
+        if command[0] == "jump":
+            number = before["world"]["number"] + command[1]
+            if before["alive"] and number >= 0:  # home is the first
+                self.scroll = 0
+                session.debug("world", number)
+            return False
         action = keys.intent(command, before["legal_actions"])
         # A held key never starts an attack, so running into a creature is safe.
         if action is None or (repeated and action[0] == "attack"):
             return False
         self.scroll = 0
-        return session.step(action) and not keys.danger(before, session.view)
+        played = session.step(action)
+        return played and action[0] in ("move", "wait", "attack") and not keys.danger(before, session.view)
 
     def tick(self, now):
         changed = False
@@ -125,9 +149,11 @@ class PlayScreen(Screen):
                 self.held.release()
             changed = True
         session = self.session
-        told = session.problem, len(session.messages)
+        told, before = (session.problem, len(session.messages)), session.view
         session.save_if_due()
-        return session.sync() or changed or told != (session.problem, len(session.messages))
+        followed = session.sync()
+        self._look_up(before)
+        return followed or changed or told != (session.problem, len(session.messages))
 
     def wait(self, now):
         waits = (POLL, self.held.wait(now), self.session.save_wait())
@@ -143,22 +169,21 @@ class PlayScreen(Screen):
             view=view,
             messages=session.messages,
             scroll=self.scroll,
-            hint=[f"Seed {session.game.seed}", "?: help, q: quit"],
+            hint=["< and >: playtest, other worlds", f"Seed {session.game.seed}", "?: help, q: quit"],
             compass=True,
             warning=session.problem,
             help=self.help_lines if self.help else None,
+            prompt="Enter: step into the portal" if ("enter",) in view["legal_actions"] else None,
+            banner=self.banner,
             ending=[] if view["alive"] else self._ending(view),
         )
 
     def _ending(self, view: dict) -> list[str]:
-        killers = [e["killer"] for e in view["events"] if e["type"] == "death" and "killer" in e]
-        how = f"Killed by a {killers[0]} on turn" if killers else "It is turn"
-        return [
-            "You died",
-            f"{how} {view['turn']}. The seed was {self.session.game.seed}.",
-            f"R: new run, with seed {self.next_seed}",
-            "Q: quit",
-        ]
+        deaths = [e for e in view["events"] if e["type"] == "death" and e["id"] == PLAYER_ID]
+        lines = ["You died", *describe_all(deaths)]
+        if ("respawn",) in view["legal_actions"]:
+            lines.append("R: wake up at this world's gate")
+        return [*lines, f"Shift+N: new run, with seed {self.next_seed}", "Q: quit"]
 
     def close(self):
         self.session.save()
@@ -235,12 +260,17 @@ class ReplayScreen(Screen):
             scroll=self.scroll,
             hint=[self.name, f"Seed {p.game.seed}", "space: play", "f: full state", "?: help, q: quit"],
             full=self.full,
+            banner=_arrival(p.arrived()) if p.arrived() else None,
             progress={
                 "position": p.position, "end": p.end, "playing": p.playing, "speed": p.speed,
                 "expected": p.expected, "matches": p.matches, "verdict": p.verdict(),
             },
             help=self.help_lines if self.help else None,
         )
+
+
+def _arrival(world: dict) -> tuple[str, str]:
+    return world["name"], f"World {world['number']}"
 
 
 def run(screen: Screen, size: tuple[int, int] | None = None) -> None:
@@ -258,7 +288,7 @@ def run(screen: Screen, size: tuple[int, int] | None = None) -> None:
         try:
             screen.close()
         finally:
-            draw.forget_fonts()
+            draw.forget()
             pg.quit()
 
 
