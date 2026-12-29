@@ -1,11 +1,13 @@
 """Paints a view. It is given plain data only, never the game, so it cannot show hidden state.
 
-Letters and simple shapes on coloured cells; the cells themselves are in
-`tiles.py`. Nothing that matters is told by colour alone.
+The land itself is painted by `tiles.py`. Creatures are letters on a soft
+shadow. Nothing that matters is told by colour alone.
 """
 
 from dataclasses import dataclass, field
+from functools import lru_cache
 
+import numpy as np
 import pygame as pg
 
 from game.agent.view import offset
@@ -14,20 +16,24 @@ from game.core.state import PLAYER_ID
 
 from . import tiles
 from .layout import Layout, Rect, wrap
-from .tiles import BACKGROUND, toned
+from .textures import brightness, toned
+from .tiles import BACKGROUND, MARGIN
 
-PANEL = (24, 26, 36)
-EDGE = (52, 56, 74)
-TEXT = (226, 228, 236)
-DIM = (150, 156, 176)
-ACCENT = (242, 198, 96)
-GOOD = (112, 200, 130)
-BAD = (240, 104, 92)
-WHITE = (255, 255, 255)
+PANEL = (24, 24, 25)
+EDGE = (62, 60, 57)
+TEXT = (224, 220, 210)
+DIM = (152, 148, 139)
+ACCENT = (214, 186, 126)
+GOOD = (128, 174, 112)
+BAD = (222, 104, 86)
+WHITE = (240, 236, 226)
 
-YOU = (44, 104, 178)
-HUNTING = (226, 40, 40)
-FLEEING = (120, 190, 255)
+DONE = (92, 112, 132)  # the part of a playback that is over
+HUNTING = (236, 122, 84)
+FLEEING = (150, 176, 196)
+
+
+MOST_LISTED = 6  # materials in the side panel; a look tells of any other
 
 
 @dataclass
@@ -40,6 +46,8 @@ class Scene:
     scroll: int = 0  # how many lines the messages are scrolled back
     compass: bool = False  # draw the movement keys in the side panel
     warning: str | None = None
+    look: dict | None = None  # the cell being looked at; see look.describe
+    looking: bool = False  # with the keyboard, so that keys move the eye
     prompt: str | None = None  # something the player can do right here
     banner: tuple[str, str] | None = None  # on arriving in a world: its name, and a line below it
     full: bool = False  # the view holds more than the player knows
@@ -60,6 +68,7 @@ def _font(size: int) -> pg.font.Font:
 def forget() -> None:
     """Fonts die with pygame.font.quit(), so drop them, and the cells, when a window closes."""
     _fonts.clear()
+    _shadow.cache_clear()
     tiles.forget()
 
 
@@ -109,75 +118,101 @@ def _measure(size: int):
 
 def _map(surface, layout: Layout, scene: Scene) -> None:
     view, size = scene.view, layout.cell
+    # The view reaches MARGIN cells further than the window on every side.
     left, top = view["map"]["left"], view["map"]["top"]
-    origin = layout.cell_at(0, 0)
-    surface.blits(tiles.cells(view["map"], view["materials"], size, origin), doreturn=False)
+    origin = layout.cell_at(-_beyond(view, layout), -_beyond(view, layout))
+    tiles.draw(surface, view["map"], view["materials"], size, pg.Rect(layout.map), origin)
     if scene.full:
-        _chunk_lines(surface, layout, left, top)
+        _chunk_lines(surface, layout, left, top, origin)
 
     def place(x: int, y: int) -> pg.Rect:
-        return pg.Rect(*layout.cell_at(x - left, y - top), size, size)
+        return pg.Rect(origin[0] + (x - left) * size, origin[1] + (y - top) * size, size, size)
 
     for creature in view["creatures"]:
         _creature(surface, place(creature["x"], creature["y"]), creature)
-    # On a portal you are drawn smaller, so that its ring shows around you.
-    here = view["map"]["tiles"][view["y"] - top][view["x"] - left]
-    on_portal = here != " " and view["materials"][here.upper()]["glyph"] == ">"
-    _player(surface, place(view["x"], view["y"]), view["alive"], on_portal)
+    _player(surface, place(view["x"], view["y"]), view["alive"])
     _blows(surface, layout, view, place)
+    if scene.look:
+        _mark(surface, place(scene.look["x"], scene.look["y"]), scene.look["eye"])
 
 
-def _chunk_lines(surface, layout: Layout, left: int, top: int) -> None:
+def _beyond(view: dict, layout: Layout) -> int:
+    return (len(view["map"]["tiles"][0]) - layout.columns) // 2
+
+
+def _chunk_lines(surface, layout: Layout, left: int, top: int, origin: tuple[int, int]) -> None:
     x0, y0, width, height = layout.map
-    for column in range(-left % CHUNK, layout.columns, CHUNK):
-        x = layout.cell_at(column, 0)[0]
+    for column in range(-left % CHUNK, layout.columns + 2 * MARGIN, CHUNK):
+        x = origin[0] + column * layout.cell
         pg.draw.line(surface, ACCENT, (x, y0), (x, y0 + height))
-    for row in range(-top % CHUNK, layout.rows, CHUNK):
-        y = layout.cell_at(0, row)[1]
+    for row in range(-top % CHUNK, layout.rows + 2 * MARGIN, CHUNK):
+        y = origin[1] + row * layout.cell
         pg.draw.line(surface, ACCENT, (x0, y), (x0 + width, y))
 
 
+def _mark(surface, rect: pg.Rect, eye: bool) -> None:
+    """Corners around the cell being looked at; heavier for the keyboard's eye."""
+    rect = rect.inflate(2 + rect.width // 5, 2 + rect.width // 5)
+    arm, wide = max(3, rect.width // (3 if eye else 4)), max(1, rect.width // 14) + (1 if eye else 0)
+    for x, dx in ((rect.left, 1), (rect.right - 1, -1)):
+        for y, dy in ((rect.top, 1), (rect.bottom - 1, -1)):
+            for color, more in ((BACKGROUND, 2), (WHITE if eye else (196, 190, 176), 0)):
+                pg.draw.line(surface, color, (x, y), (x + dx * arm, y), wide + more)
+                pg.draw.line(surface, color, (x, y), (x, y + dy * arm), wide + more)
+
+
+@lru_cache(maxsize=64)
+def _shadow(side: int, dark: int) -> pg.Surface:
+    """A round shadow that fades out at its edge, `side` pixels across."""
+    y, x = np.mgrid[0:side, 0:side].astype(np.float32) + 0.5
+    far = np.hypot(x - side / 2, y - side / 2) / (side / 2)
+    image = pg.Surface((side, side), pg.SRCALPHA)
+    image.fill(BACKGROUND)
+    alpha = pg.surfarray.pixels_alpha(image)
+    alpha[:] = (dark * np.clip((1 - far) * 2.6, 0, 1)).astype(np.uint8)
+    del alpha
+    return image
+
+
+def ink_of(colour: tuple[int, int, int]) -> tuple[int, int, int]:
+    """A creature's own colour, light enough to read on its shadow."""
+    return toned(colour, 150 + 0.25 * brightness(colour), 0.6)
+
+
 def _creature(surface, rect: pg.Rect, creature: dict) -> None:
-    """Hunting you: a bright disc in a red ring, with "!". Unaware: a dark one. Fleeing: dark, with ">>"."""
-    radius, mood = rect.width * 9 // 20, creature["mood"]
-    colour = toned(creature["colour"], 185)
-    # A dark edge first, so that it stands out from ground of any colour.
-    pg.draw.circle(surface, BACKGROUND, rect.center, radius + max(1, rect.width // 14))
+    """A letter on a soft shadow. Hunting you: with "!". Fleeing: with ">>". Unaware: neither."""
+    size, mood = rect.width, creature["mood"]
+    side = round(size * 1.2)
+    surface.blit(_shadow(side, 190), (rect.centerx - side // 2, rect.centery - side // 2))
+    _in_middle(surface, creature["glyph"], rect, round(size * 1.12), ink_of(creature["colour"]))
     if mood == "hunting":
-        pg.draw.circle(surface, HUNTING, rect.center, radius)
-        pg.draw.circle(surface, colour, rect.center, radius - max(2, rect.width // 10))
-        _in_middle(surface, creature["glyph"], rect, rect.width * 9 // 10, BACKGROUND)
-    else:
-        ring = FLEEING if mood == "fleeing" else colour
-        pg.draw.circle(surface, ring, rect.center, radius, max(1, rect.width // 16))
-        _in_middle(surface, creature["glyph"], rect, rect.width * 9 // 10, colour)
-    if mood != "unaware":
-        badge = pg.Rect(0, 0, max(10, rect.width * 9 // 20), max(10, rect.width * 9 // 20))
-        badge.center = rect.right - badge.width // 3, rect.top + badge.height // 3
-        pg.draw.circle(surface, BACKGROUND, badge.center, badge.width // 2 + 1)
-        pg.draw.circle(surface, ACCENT if mood == "hunting" else FLEEING, badge.center, badge.width // 2)
-        if mood == "hunting":
-            _in_middle(surface, "!", badge, badge.width * 5 // 4, BACKGROUND)
-        else:
-            step = max(2, badge.width // 5)
-            for x in (badge.centerx - step // 2, badge.centerx + step + step // 2):
-                points = [(x - step, badge.centery - step), (x, badge.centery), (x - step, badge.centery + step)]
-                pg.draw.lines(surface, BACKGROUND, False, points, max(1, badge.width // 8))
+        _badge(surface, "!", rect.right - size // 12, rect.top + size // 5, size, HUNTING)
+    elif mood == "fleeing":
+        _badge(surface, ">>", rect.right - size // 6, rect.top + size // 8, size, FLEEING)
     if creature["hp"] < creature["max_hp"]:
-        thick = max(3, rect.height // 8)
-        bar = pg.Rect(rect.x + 1, rect.bottom - thick, rect.width - 2, thick)
+        thick = max(2, size // 11)
+        bar = pg.Rect(rect.x + 2, rect.bottom - thick, size - 4, thick)
         _meter(surface, bar, creature["hp"] / creature["max_hp"], GOOD)
 
 
-def _player(surface, rect: pg.Rect, alive: bool, small: bool = False) -> None:
-    share = 4 if small else 10
-    body = rect.inflate(-rect.width // share, -rect.height // share)
-    fill, ink = (YOU, WHITE) if alive else (EDGE, DIM)
-    around = body.inflate(2, 2)
-    pg.draw.rect(surface, BACKGROUND, around, border_radius=rect.width // 5)
-    pg.draw.rect(surface, fill, body, border_radius=rect.width // 5)
-    pg.draw.rect(surface, ink, body, max(1, rect.width // 16), border_radius=rect.width // 5)
-    _in_middle(surface, "@" if alive else "%", body, body.width, ink)
+def _badge(surface, text: str, x: int, y: int, size: int, color) -> None:
+    """A small sign beside a creature, with a dark edge to be read on any ground."""
+    small = max(13, size * 7 // 8)
+    box = pg.Rect(0, 0, 0, 0)
+    for dx, dy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        box.center = x + dx, y + dy
+        _in_middle(surface, text, box, small, BACKGROUND)
+    box.center = x, y
+    _in_middle(surface, text, box, small, color)
+
+
+def _player(surface, rect: pg.Rect, alive: bool) -> None:
+    size = rect.width
+    side = round(size * 1.14)
+    surface.blit(_shadow(side, 225), (rect.centerx - side // 2, rect.centery - side // 2))
+    if alive:
+        pg.draw.circle(surface, (186, 178, 158), rect.center, size * 0.5, max(1, size // 18))
+    _in_middle(surface, "@" if alive else "%", rect, round(size * 0.98), WHITE if alive else DIM)
 
 
 def _blows(surface, layout: Layout, view: dict, place) -> None:
@@ -277,7 +312,7 @@ def _side(surface, layout: Layout, scene: Scene) -> None:
         _write(surface, note, x, bottom + i * line, size, DIM)
     bottom -= pad
     # It is in the help too, so a low window can do without.
-    if scene.compass and height > 28 * line:
+    if scene.compass and not scene.look and height > 28 * line:
         key = round(size * 1.5)
         bottom -= 3 * key + pad
         _compass(surface, x, bottom, key)
@@ -292,17 +327,32 @@ def _side(surface, layout: Layout, scene: Scene) -> None:
         for i, text in enumerate(lines):
             _write(surface, text, x, bottom + i * line, size, BAD)
         bottom -= pad
-    # Creatures matter most, so leave room for some, and for words about the nearest, before the materials.
-    met = len(view["creatures"])
-    wanted = line * (4 + 2 * min(3, met) if met else 2) + 2 * pad
-    materials = _in_sight(view)
-    free = (bottom - y) // line - 1
-    room = min(len(materials), max(2, free - round(wanted / line)))
-    if room > 0 and free - room > 4:
-        bottom -= (room + 1) * line
-        _materials(surface, layout, materials, room, x, bottom, right)
-        bottom -= pad
+    if scene.look:
+        bottom = _looked(surface, layout, scene.look, x, right, bottom)
+    else:
+        # Creatures matter most, so leave room for some, and for words about the nearest, before the materials.
+        met = len(view["creatures"])
+        wanted = line * (4 + 2 * min(3, met) if met else 2) + 2 * pad
+        materials = _in_sight(view)
+        free = (bottom - y) // line - 1
+        room = min(len(materials), MOST_LISTED, max(2, free - round(wanted / line)))
+        if room > 0 and free - room > 2:
+            bottom -= (room + 1) * line
+            _materials(surface, layout, materials, room, x, bottom, right)
+            bottom -= pad
     _nearby(surface, layout, scene, x, y, right, bottom)
+
+
+def _looked(surface, layout: Layout, look: dict, x: int, right: int, bottom: int) -> int:
+    """What is known of the cell being looked at. Returns where this part begins."""
+    size, line = layout.text, layout.line
+    lines = [(part, DIM) for part in wrap(look["where"], right - x, _measure(size))]
+    lines += [(part, TEXT) for part in wrap(look["text"], right - x, _measure(size))]
+    top = bottom - (len(lines) + 1) * line
+    _write(surface, "Looking at", x, top, size, ACCENT)
+    for i, (text, color) in enumerate(lines, 1):
+        _write(surface, text, x, top + i * line, size, color)
+    return top - layout.pad
 
 
 def _in_sight(view: dict) -> list[dict]:
@@ -314,7 +364,7 @@ def _in_sight(view: dict) -> list[dict]:
 
 def _effect(material: dict) -> str:
     """What the player has found out. "?" stands on everything untried alike, so it hints at nothing."""
-    if material["glyph"] == ">":
+    if material["form"] == "portal":
         return ""
     if not material["walk"]:
         return "in the way"
@@ -327,7 +377,7 @@ def _materials(surface, layout: Layout, materials: list[dict], room: int, x: int
     if room < len(materials):
         _write(surface, f"{len(materials) - room} more", right, y, size, DIM, 1)
     for i, material in enumerate(materials[:room], 1):
-        surface.blit(tiles.sample(material, line - 2), (x, y + i * line))
+        surface.blit(tiles.sample(material, line - 2, layout.cell), (x, y + i * line))
         text = x + line + layout.pad // 2
         effect = _effect(material)
         known = effect not in ("?", "in the way", "harmless")
@@ -356,7 +406,7 @@ def _compass(surface, x: int, y: int, key: int) -> None:
 
 def _nearby(surface, layout: Layout, scene: Scene, x: int, y: int, right: int, bottom: int) -> None:
     view, size, line = scene.view, layout.text, layout.line
-    creatures = view["creatures"]
+    creatures = [c for c in view["creatures"] if not c.get("hidden") or _on_show(view, layout, c)]
     if y + 2 * line > bottom:
         return
     _write(surface, "On this map" if scene.full else "In sight", x, y, size, ACCENT)
@@ -392,6 +442,11 @@ def _nearby(surface, layout: Layout, scene: Scene, x: int, y: int, right: int, b
             y += line
     if room < len(creatures):
         _write(surface, f"and {len(creatures) - room} more", x, y, size, DIM)
+
+
+def _on_show(view: dict, layout: Layout, creature: dict) -> bool:
+    return (abs(creature["x"] - view["x"]) <= layout.columns // 2
+            and abs(creature["y"] - view["y"]) <= layout.rows // 2)
 
 
 def _log(surface, layout: Layout, scene: Scene) -> None:
@@ -442,7 +497,7 @@ def _bar(surface, layout: Layout, scene: Scene) -> None:
 
     track = pg.Rect(bar_track(layout))
     end = max(1, p["end"])
-    _meter(surface, track, p["position"] / end, YOU)
+    _meter(surface, track, p["position"] / end, DONE)
     if len(p["expected"]) * 6 < track.width:  # more would hide the bar
         for place in p["expected"]:
             at = track.x + round((track.width - 3) * place / end)
@@ -506,7 +561,7 @@ def _help(surface, layout: Layout, scene: Scene) -> None:
     size, line, pad = layout.text, layout.line, layout.pad
     first = max(_measure(size)(name) for name, _ in scene.help) + 2 * pad
     second = max(_measure(size)(text) for _, text in scene.help)
-    key = size * 2 if scene.compass else 0
+    key = size * 2 if scene.compass and not scene.looking else 0
     middle = 3 * key + pad if key else 0
     rect = pg.Rect(0, 0, first + second + 4 * pad, 4 * pad + (2 + len(scene.help)) * line + middle)
     rect.center = window.center
