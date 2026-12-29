@@ -1,9 +1,10 @@
 """Every number that shapes play. All are placeholders until the game is designed."""
 
 CHUNK = 32  # chunk side, in cells; must be a power of two
-ACTIVE_RADIUS = 1  # chunks around the player's chunk that act every turn
-SIGHT = 15  # the furthest one can see in any world; what is nearer than this
-HOME_SIGHT = 8  # the same at home, in the caves
+ACTIVE_RADIUS = 2  # chunks around the player's chunk that act every turn
+SIGHT = 60  # the furthest one can see in any world; what is nearer than this
+HOME_SIGHT = 40  # the same at home, in the caves
+WATCH_RANGE = 16  # how far a creature that is after the player follows them with its eyes
 CHASE_RANGE = 12  # longest path a creature follows to the player
 CATCH_UP_STEPS = 64  # most steps a creature wanders while its chunk was frozen
 
@@ -14,7 +15,6 @@ MAX_SPAWNS_PER_CHUNK = 3  # at home; other worlds have their own
 PORTAL_CHANCE = 4  # one chunk in this many has a portal
 
 HIT_PERCENT = 75
-PLAYER_HP = 20
 PLAYER_DAMAGE = (2, 5)
 PLAYER_REGEN = 8  # turns per health point
 

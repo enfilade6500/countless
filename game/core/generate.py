@@ -134,13 +134,21 @@ def _biomes(world: Nature, cx: int, cy: int) -> np.ndarray:
 
 def place_name(seed: int, number: int, x: int, y: int) -> str:
     """What the country around a cell is called."""
-    return _place_names(seed, number, x // CHUNK, y // CHUNK)[y % CHUNK][x % CHUNK]
+    return _biome_at(seed, number, x, y).name
+
+
+def bare_ground(seed: int, number: int, x: int, y: int) -> int:
+    """The tile code of the soil there, under whatever grew or stood on it."""
+    return _biome_at(seed, number, x, y).ground
+
+
+def _biome_at(seed: int, number: int, x: int, y: int) -> Biome:
+    return nature(seed, number).biomes[_biome_rows(seed, number, x // CHUNK, y // CHUNK)[y % CHUNK][x % CHUNK]]
 
 
 @lru_cache(maxsize=64)
-def _place_names(seed: int, number: int, cx: int, cy: int) -> list[list[str]]:
-    world = nature(seed, number)
-    return [[world.biomes[i].name for i in row] for row in _biomes(world, cx, cy).tolist()]
+def _biome_rows(seed: int, number: int, cx: int, cy: int) -> list[list[int]]:
+    return _biomes(nature(seed, number), cx, cy).tolist()
 
 
 def _wash_away_specks(world: Nature, tiles: np.ndarray) -> None:

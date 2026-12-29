@@ -6,7 +6,11 @@ import numpy as np
 import tcod.constants
 import tcod.map
 
+from . import doing
+from .character import BACKGROUNDS, SKILLS, STATS, USUAL, Character
+from .character import begin as begin_as
 from .generate import generate
+from .kinds import key as name_of
 from .rng import Rng, derive
 from .rules import (
     ACTIVE_RADIUS,
@@ -15,9 +19,10 @@ from .rules import (
     CHUNK,
     HIT_PERCENT,
     PLAYER_DAMAGE,
-    PLAYER_HP,
     QUIET_WAKING,
+    SIGHT,
     START,
+    WATCH_RANGE,
 )
 from .state import DIRECTIONS, FLOOR, PLAYER_ID, PORTAL, WALL, Chunk, Creature, Player, World, cell_index
 from .worlds import HOME, Nature, Species, destination, nature
@@ -37,7 +42,7 @@ class IllegalAction(ValueError):
 class Game:
     """One run.
 
-    State: seed, turn, rng, player, next_id, worlds, world, last_events, log.
+    State: seed, turn, rng, player, character, next_id, worlds, world, last_events, log.
     `chunks` are those of the current world, and `nature` says what that world is like.
     Names that start with an underscore are caches rebuilt from that state.
     Read anything you like; change it only through `step` and `debug`.
@@ -50,7 +55,8 @@ class Game:
         self.seed = seed
         self.turn = 0
         self.rng = Rng(derive(seed, "turns"))
-        self.player = Player(*START, PLAYER_HP, PLAYER_HP)
+        self.character = Character()
+        self.player = Player(*START, self.character.max_hp(), self.character.max_hp())
         self.next_id = PLAYER_ID + 1
         self.worlds: dict[int, World] = {HOME: World(HOME)}  # every world visited
         self._stand_in(self.worlds[HOME])
@@ -60,6 +66,19 @@ class Game:
         self._update_active(self.turn + 1)
         self._look()
 
+    def begin(self, background: str) -> list[dict]:
+        """Say who the player was before. Only possible before anything else has happened."""
+        if self.log:
+            raise IllegalAction("that can only be chosen before the first turn")
+        if background not in BACKGROUNDS:
+            raise IllegalAction(f"no such background: {background!r}; there are {', '.join(BACKGROUNDS)}")
+        self.character = begin_as(background)
+        self.player.hp = self.player.max_hp = self.character.max_hp()
+        self.log.append(("begin", background))
+        self.last_events = [_event("begin", background=background)]
+        self._look()  # some have better eyes
+        return [dict(event) for event in self.last_events]
+
     # ---- the turn step -------------------------------------------------
 
     def step(self, action: tuple | None = None) -> list[dict]:
@@ -67,7 +86,9 @@ class Game:
 
         Actions: ("wait",), ("move", direction), ("attack", direction),
         ("enter",) on a portal, and ("respawn",) once dead, which wakes the
-        player at the world's gate. None advances the world with no player
+        player at the world's gate. With things: ("gather", direction or "here"),
+        ("take",), ("drop", item, count), ("eat", item) and ("study", x, y); see
+        doing.py. None advances the world with no player
         input, dead or alive.
         """
         if action is not None:
@@ -85,7 +106,7 @@ class Game:
                 x, y = player.x + dx, player.y + dy
                 events.append(_event("move", id=PLAYER_ID, start=(player.x, player.y), end=(x, y)))
                 self._place_player(x, y, self.turn)
-                slowed = bool(self.nature.slow) and self.nature.slow[self.tile(x, y)] != 0
+                slowed = self._is_hard_going(x, y)
             case ("attack", name):
                 dx, dy = DIRECTIONS[name]
                 self._player_attacks(self.creature_at(player.x + dx, player.y + dy))
@@ -97,6 +118,8 @@ class Game:
                 self._place_player(x, y, self.turn)
                 self._scatter()
                 events.append(_event("respawn", at=(x, y)))
+            case (verb, *_) if verb in doing.VERBS:
+                doing.perform(self, action)
 
         self._world_acts()
         if slowed and player.alive:  # the step takes a second turn
@@ -104,6 +127,37 @@ class Game:
             self._world_acts()
         # Copies, so that a caller who edits them cannot change the game.
         return [dict(event) for event in events]
+
+    def _is_hard_going(self, x: int, y: int) -> bool:
+        """Whether a step there takes a second turn, because of the ground or the load. Practice makes that rarer."""
+        rough = bool(self.nature.slow) and self.nature.slow[self.tile(x, y)] != 0
+        if not rough and doing.load(self) <= self.character.capacity():
+            return False
+        skill = self.character.level("athletics")
+        self.practise("athletics", 1)
+        return not (skill and self.rng.below(100) < min(75, 6 * skill))
+
+    # What doing.py and others use to change the state during a step.
+
+    def tell(self, type_: str, **details) -> None:
+        self.last_events.append(_event(type_, **details))
+
+    def mark(self, chunk: tuple[int, int]) -> None:
+        """The chunk has changed."""
+        self._dirty.add(chunk)
+
+    def practise(self, skill: str, amount: int) -> None:
+        for what, name, value in self.character.practise(skill, amount):
+            self.tell(what, name=name, value=value)
+            if name == "endurance":
+                self.player.max_hp = self.character.max_hp()
+
+    def change_tile(self, x: int, y: int, code: int) -> None:
+        chunk = (x >> _SHIFT, y >> _SHIFT)
+        self.chunks[chunk].tiles[cell_index(x, y)] = code
+        self.mark(chunk)
+        self._distances = {}
+        self._look()
 
     def _world_acts(self) -> None:
         """Everything but the player's own action."""
@@ -135,9 +189,7 @@ class Game:
         """What the player stands on harms or mends. Having felt it, the player knows it."""
         player = self.player
         code = self.tile(player.x, player.y)
-        if not self.world.learned >> code & 1:
-            self.world.learned |= 1 << code
-            self._dirty.add(_WORLD)
+        self.character.felt[self.nature.keys[code]] = 1
         material = self.nature.materials[code]
         at = (player.x, player.y)
         if material.harm:
@@ -164,7 +216,7 @@ class Game:
                 actions.append(("move", name))
             elif self.creature_at(x, y):
                 actions.append(("attack", name))
-        return actions
+        return actions + doing.possible(self)
 
     def _checked(self, action) -> tuple:
         if not isinstance(action, (tuple, list)) or not action:
@@ -182,6 +234,12 @@ class Game:
                 raise IllegalAction("there is no portal here")
             return action
         if action == ("wait",):
+            return action
+        if action[0] in doing.VERBS:
+            try:
+                doing.check(self, action)
+            except doing.CannotDo as error:
+                raise IllegalAction(str(error)) from None
             return action
         if len(action) != 2 or action[0] not in ("move", "attack"):
             raise IllegalAction(f"not an action: {action!r}")
@@ -214,6 +272,9 @@ class Game:
         ("reveal",)             the player knows all chunks nearby
         ("forget",)             the player knows only what is in sight, of the chunks nearby
         ("hp", n)               the player's health
+        ("give", item, count)   put something in the pack; an item is "world:code"
+        ("stat", name, value)   set a base stat
+        ("skill", name, level)  set a skill
         ("die",)                kill the player; creatures ignore the dead, so the world runs undisturbed
 
         Tiles that change out of sight change in the player's memory too, because
@@ -260,13 +321,29 @@ class Game:
                 if not 0 < n <= self.player.max_hp:
                     raise IllegalAction(f"hp must be from 1 to {self.player.max_hp}")
                 self.player.hp = n
+            case ("give", str(item), int(count)):
+                if not doing.is_item(self, item) or count < 1:
+                    raise IllegalAction(f"no such item: {item!r}")
+                self.character.pack[item] = self.character.pack.get(item, 0) + count
+            case ("stat", str(name), int(value)):
+                self._need_living_player()
+                if name not in STATS or not 1 <= value <= 20:
+                    raise IllegalAction(f"base stats go from 1 to 20: {', '.join(STATS)}")
+                self.character.stats[name] = value
+                self.player.max_hp = self.character.max_hp()
+                self.player.hp = min(self.player.hp, self.player.max_hp)
+                self._look()
+            case ("skill", str(name), int(level)):
+                if name not in SKILLS or not 0 <= level <= 100:
+                    raise IllegalAction(f"skills go from 0 to 100: {', '.join(SKILLS)}")
+                self.character.practice[name] = 10 * level * level
             case ("die",):
                 self._need_living_player()
                 self.player.hp = 0
             case _:
                 raise IllegalAction(
                     "debug commands are: world N, teleport X Y, spawn KIND X Y [HP ALERT], remove X Y, "
-                    "tiles X Y ROW, reveal, forget, hp N, die"
+                    "tiles X Y ROW, reveal, forget, hp N, give ITEM N, stat NAME N, skill NAME N, die"
                 )
         self.log.append(("debug", *command))
         self.last_events = [_event("debug", command=command)]
@@ -455,6 +532,14 @@ class Game:
         found.sort(key=lambda c: c.id)
         return found
 
+    def creatures_within(self, reach: int) -> list[Creature]:
+        """Creatures in sight that near, by id."""
+        px, py = self.player.x, self.player.y
+        return [
+            c for c in self._active_creatures()
+            if abs(c.x - px) <= reach and abs(c.y - py) <= reach and self.sees(c.x, c.y)
+        ]
+
     def _look_out(self, creature: Creature, species: Species) -> None:
         """Notice or forget the player. Once a turn whatever its speed, because memory is counted in turns."""
         if self.player.alive and self._notices(creature, species):
@@ -484,12 +569,13 @@ class Game:
     def _notices(self, creature: Creature, species: Species) -> bool:
         if species.temper == "calm" and not creature.alert:
             return False  # only being attacked rouses it
-        near = max(abs(creature.x - self.player.x), abs(creature.y - self.player.y)) <= species.notices
+        away = max(abs(creature.x - self.player.x), abs(creature.y - self.player.y))
+        near = away <= species.notices
         if near and species.scent:
             return True
         # Sight is symmetric: a creature sees the player when the player sees it.
-        # Once roused, it follows the player with its eyes as far as it can see.
-        return (near or creature.alert > 0) and self.sees(creature.x, creature.y)
+        # Once roused, it follows the player with its eyes for some way.
+        return (near or (creature.alert > 0 and away <= WATCH_RANGE)) and self.sees(creature.x, creature.y)
 
     def _set_alert(self, creature: Creature, alert: int) -> None:
         if creature.alert != alert:
@@ -637,14 +723,24 @@ class Game:
 
     # ---- combat --------------------------------------------------------
 
-    def _roll_damage(self, damage: tuple[int, int]) -> int:
-        """0 is a miss."""
-        return self.rng.between(*damage) if self.rng.below(100) < HIT_PERCENT else 0
+    def _roll_damage(self, damage: tuple[int, int], better: int = 0) -> int:
+        """0 is a miss. `better` is added to the chance to hit."""
+        chance = min(95, max(25, HIT_PERCENT + better))
+        return self.rng.between(*damage) if self.rng.below(100) < chance else 0
 
     def _player_attacks(self, target: Creature) -> None:
-        self._hurt_creature(target, self._roll_damage(PLAYER_DAMAGE))
+        character, species = self.character, self.nature.species[target.kind]
+        low, high = PLAYER_DAMAGE
+        stronger = (character.stats["strength"] - USUAL) // 2
+        deft = 2 * (character.stats["agility"] - USUAL)
+        damage = (max(1, low + stronger), max(1, high + stronger))
+        self._hurt_creature(target, self._roll_damage(damage, deft + 2 * character.level("fighting")))
+        self.practise("fighting", 2)
         if target.hp:  # even a calm one minds, and even a miss is noticed
-            self._set_alert(target, self.nature.species[target.kind].memory + 1)
+            self._set_alert(target, species.memory + 1)
+            doing.meet(self, name_of(species, self.world.number), "beast lore", 1)
+        else:
+            doing.meet(self, name_of(species, self.world.number), "beast lore", 4, 3)
 
     def _hurt_creature(self, target: Creature, damage: int, by: Creature | None = None) -> None:
         """`by` is the attacker, or None for the player, who learns of others only what is in sight."""
@@ -666,7 +762,8 @@ class Game:
 
     def _creature_attacks(self, creature: Creature, species: Species) -> None:
         player = self.player
-        damage = self._roll_damage(species.damage)
+        deft = 2 * (self.character.stats["agility"] - USUAL)
+        damage = self._roll_damage(species.damage, -deft - 2 * self.character.level("evasion"))
         self._drain(creature, species, min(damage, player.hp))
         player.hp = max(0, player.hp - damage)
         at = player.x, player.y
@@ -674,7 +771,10 @@ class Game:
         self.last_events.append(_event(
             "attack", id=creature.id, kind=creature.kind, target=PLAYER_ID, at=at, damage=damage, far=away > 1,
         ))
-        if not player.alive:
+        if player.alive:
+            self.practise("evasion", 2)
+            doing.meet(self, name_of(species, self.world.number), "beast lore", 1)
+        else:
             self.last_events.append(_event("death", id=PLAYER_ID, at=at, killer=creature.kind))
 
     def _drain(self, creature: Creature, species: Species, taken: int) -> None:
@@ -754,9 +854,14 @@ class Game:
         chunk.frozen_at = None
         self._dirty.add((chunk.cx, chunk.cy))
 
+    @property
+    def sight(self) -> int:
+        """What is nearer than this can be seen: a matter of the world, and of the player's eyes."""
+        return min(SIGHT, max(4, self.nature.sight * (70 + 6 * self.character.stats["perception"]) // 100))
+
     def _look(self) -> None:
         """Work out what the player sees, and remember it."""
-        self._reach = reach = self.nature.sight - 1  # what is nearer than its sight
+        self._reach = reach = self.sight - 1
         left, top, side = self.player.x - reach, self.player.y - reach, 2 * reach + 1
         visible = tcod.map.compute_fov(
             self.nature.see[self.window("tiles", left, top, side, side)],
@@ -766,8 +871,10 @@ class Game:
         ).astype(np.uint8)
         self._visible = visible.tobytes()
         for cx, cy, inside, outside in _overlaps(left, top, side, side):
-            self.chunks[cx, cy].seen_grid[inside] |= visible[outside]
-            self._dirty.add((cx, cy))
+            seen, now = self.chunks[cx, cy].seen_grid[inside], visible[outside]
+            if (now > seen).any():
+                seen |= now
+                self._dirty.add((cx, cy))
 
     # ---- fingerprint ---------------------------------------------------
 
@@ -783,7 +890,7 @@ class Game:
         p = self.player
         rest = (
             self.seed, self.turn, self.rng.state, self.next_id, self.world.number,
-            (p.x, p.y, p.hp, p.max_hp), self.last_events, self._sum,
+            (p.x, p.y, p.hp, p.max_hp), self.character.as_list(), self.last_events, self._sum,
         )
         return blake2b(repr(rest).encode(), digest_size=16).hexdigest()
 
@@ -820,12 +927,12 @@ def _chunk_hash(chunk: Chunk) -> int:
     h = blake2b(chunk.tiles, digest_size=32)
     h.update(chunk.seen)
     creatures = [c.as_list() for c in chunk.creatures_by_id()]
-    h.update(repr((chunk.world, chunk.cx, chunk.cy, chunk.frozen_at, creatures)).encode())
+    h.update(repr((chunk.world, chunk.cx, chunk.cy, chunk.frozen_at, creatures, chunk.piles_in_order())).encode())
     return int.from_bytes(h.digest(), "big")
 
 
 def _world_hash(world: World) -> int:
-    record = world.number, world.came_from, world.left_at, world.learned
+    record = world.number, world.came_from, world.left_at
     return int.from_bytes(blake2b(repr(record).encode(), digest_size=32).digest(), "big")
 
 

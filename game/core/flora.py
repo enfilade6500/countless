@@ -142,7 +142,14 @@ def _plant(rng: Rng, form: str, first: str, leaves) -> Material:
             traits = {"harm": 1, "element": pick(rng, ("spores", "acid", "shock"))}
         elif roll < 20:
             traits = {"mend": 1}
-    made = Material(name, FORMS[form], vary(rng, colour), form=form, look=look)
+    # Slow, dense wood is hard and heavy. Herbs weigh next to nothing.
+    hard = {"broadleaf": rng.between(3, 7), "conifer": rng.between(2, 4), "palm": 2, "dead tree": rng.between(3, 5),
+            "cactus": 1, "giant fungus": 1}.get(form, 1)
+    trunk = not traits.get("walk", True)
+    burns = 0 if form == "cactus" else 3 if "fungus" in form else rng.between(4, 9)
+    food = rng.between(0, 3) if form in ("shrub", "fungus", "cactus", "giant fungus") else rng.below(4) // 3
+    made = Material(name, FORMS[form], vary(rng, colour), form=form, look=look, hard=hard,
+                    heavy=12 + 2 * hard if trunk else 4 if form == "shrub" else 1, burns=burns, food=food)
     return replace(made, accent=accent and vary(rng, accent), **traits)
 
 

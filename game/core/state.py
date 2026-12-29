@@ -54,7 +54,8 @@ class Chunk:
     so two creatures can never share a cell.
     """
 
-    __slots__ = ("world", "cx", "cy", "tiles", "seen", "tiles_grid", "seen_grid", "creatures", "frozen_at")
+    __slots__ = ("world", "cx", "cy", "tiles", "seen", "tiles_grid", "seen_grid", "creatures", "piles",
+                 "frozen_at")
 
     def __init__(self, cx: int, cy: int, tiles: bytes, seen: bytes | None = None, world: int = 0):
         self.world = world  # the number of the world it belongs to
@@ -67,7 +68,11 @@ class Chunk:
         self.tiles_grid = np.frombuffer(self.tiles, np.uint8).reshape(CHUNK, CHUNK)
         self.seen_grid = np.frombuffer(self.seen, np.uint8).reshape(CHUNK, CHUNK)
         self.creatures: dict[int, Creature] = {}
+        self.piles: dict[int, dict[str, int]] = {}  # by cell index, how many of each item lie there
         self.frozen_at: int | None = None  # first turn this chunk missed; None while active
+
+    def piles_in_order(self) -> list:
+        return [[i, sorted(pile.items())] for i, pile in sorted(self.piles.items())]
 
     def creatures_by_id(self) -> list[Creature]:
         return sorted(self.creatures.values(), key=lambda c: c.id)
@@ -76,14 +81,13 @@ class Chunk:
 class World:
     """A world the player has been to. What it is like is in its `nature`, which is never saved."""
 
-    __slots__ = ("number", "chunks", "came_from", "left_at", "learned", "hashes")
+    __slots__ = ("number", "chunks", "came_from", "left_at", "hashes")
 
     def __init__(self, number: int):
         self.number = number
         self.chunks: dict[tuple[int, int], Chunk] = {}
         self.came_from: tuple[int, int, int] | None = None  # world, x and y of the portal last used to get here
         self.left_at: tuple[int, int] | None = None  # where the player was on leaving
-        self.learned = 0  # a bit for each tile code whose effect the player has felt
         self.hashes: dict = {}  # a cache for the fingerprint
 
 

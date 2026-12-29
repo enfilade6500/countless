@@ -27,6 +27,13 @@ class Material:
     form: str = "ground"  # what sort of thing it is, for whoever draws it; see FORMS
     accent: Colour | None = None  # a second colour, such as bark or petals
     look: str = ""  # what a closer look tells
+    common: bool = False  # the same thing in every world, such as granite
+    # What it is like once gathered, from 0 to 10, and the weight of a piece in tenths of a kilogram.
+    hard: int = 1
+    heavy: int = 10
+    keen: int = 0  # how fine an edge it takes
+    burns: int = 0
+    food: int = 0  # health it gives when eaten
 
 
 # Every form and its glyph.
@@ -36,6 +43,45 @@ FORMS = {
     "broadleaf": "&", "conifer": "&", "palm": "&", "dead tree": "&", "cactus": "&", "giant fungus": "&",
     "shrub": ":", "thorns": "^", "fern": ";", "tall grass": '"', "flower": "+", "fungus": "=",
 }
+
+
+_TREES = ("broadleaf", "conifer", "palm", "dead tree", "cactus", "giant fungus")
+_HERBS = ("shrub", "thorns", "fern", "tall grass", "flower", "fungus")
+EDIBLE = ("shrub", "fern", "tall grass", "flower", "fungus", "cactus", "giant fungus")
+
+
+def field_of(form: str) -> str | None:
+    """The field of knowledge a material belongs to; None if there is nothing to know."""
+    if form in ("rock", "masonry", "crystal"):
+        return "mineralogy"
+    if form in ("ground", "rough"):
+        return "soil lore"
+    if form in ("fungus", "giant fungus"):
+        return "mycology"
+    if form in ("broadleaf", "conifer", "palm", "dead tree"):
+        return "forestry"
+    return "botany" if form in _HERBS or form == "cactus" else None
+
+
+def craft_of(form: str) -> str | None:
+    """The skill that gathers it; None if it cannot be gathered."""
+    if form in _TREES:
+        return "woodcutting"
+    if form in ("rock", "masonry", "crystal", "ground", "rough"):
+        return "quarrying"
+    return "foraging" if form in _HERBS else None
+
+
+def toughness(material: "Material") -> int:
+    """The effort it takes to gather it. What grows or lies loose is done in one go."""
+    if material.form in ("rock", "masonry", "crystal"):
+        return 12 * material.hard
+    return 8 * material.hard if material.form in _TREES else 1
+
+
+def key(thing: "Material | Species", number: int) -> str:
+    """The name under which experience with it is kept. A plant of one world is not that of another."""
+    return thing.name if thing.common else f"{number}:{thing.name}"
 
 
 @dataclass(frozen=True)
@@ -58,6 +104,7 @@ class Species:
     immune: frozenset[str] = frozenset()  # elements
     prey: frozenset[str] = frozenset()  # species it attacks when beside them
     group: tuple[int, int] = (1, 1)
+    common: bool = False
     enters: bytes = b""  # for each tile code, whether it goes there
 
 

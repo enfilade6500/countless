@@ -20,8 +20,8 @@ import numpy as np
 
 from .fauna import populate
 from .flora import grow
-from .kinds import FORMS, Material, Species, pick, some, vary
-from .lands import CLIMATES, CRYSTALS, GROUNDS, LANDS, MOODS, ROCKS, ROUGH, STRANGE_ROCKS, VOLCANIC, Land
+from .kinds import FORMS, Material, Species, key, pick, some, vary
+from .lands import CLIMATES, CRYSTALS, FUEL, GROUNDS, LANDS, MOODS, ROCKS, ROUGH, STONE, STRANGE_ROCKS, VOLCANIC, Land
 from .rng import Rng, derive
 from .rules import HOME_SIGHT, KINDS, MAX_SPAWNS_PER_CHUNK, PLAYER_REGEN, SIGHT
 from .state import FLOOR, PORTAL, WALL
@@ -70,6 +70,7 @@ class Nature:
     walk: bytes = field(default=b"", repr=False)
     glyphs: bytes = field(default=b"", repr=False)
     slow: bytes = field(default=b"", repr=False)  # empty if nothing slows
+    keys: tuple[str, ...] = ()  # for each material, the name its knowledge is kept under
     see: np.ndarray = field(default=None, repr=False)
     safe: np.ndarray = field(default=None, repr=False)  # walkable and harmless
 
@@ -94,7 +95,7 @@ def _finish(world: Nature) -> Nature:
     for s in world.species.values():
         species[s.name] = replace(s, enters=bytes(_enters(s, m) for m in materials).ljust(256, b"\0"))
     return replace(
-        world, species=species, walk=walk,
+        world, species=species, walk=walk, keys=tuple(key(m, world.number) for m in materials),
         glyphs="".join(m.glyph for m in materials).encode("ascii").ljust(32),
         slow=bytes(m.slow for m in materials).ljust(256, b"\0") if any(m.slow for m in materials) else b"",
         see=np.frombuffer(bytes(m.see for m in materials).ljust(256, b"\0"), np.uint8),
@@ -115,8 +116,9 @@ def _enters(species: Species, material: Material) -> bool:
 # ---- home --------------------------------------------------------------------
 
 _BASE = (
-    Material("wall", "#", (154, 136, 112), walk=False, see=False, form="rock", look="rough brown cave rock"),
-    Material("floor", ".", (74, 68, 62), look="a trodden cave floor"),
+    Material("wall", "#", (154, 136, 112), walk=False, see=False, form="rock", look="rough brown cave rock",
+             common=True, hard=3, heavy=25, keen=1),
+    Material("floor", ".", (74, 68, 62), look="a trodden cave floor", common=True, heavy=15),
     Material("portal", ">",
              (150, 110, 230), form="portal", look="a ring of standing stones with a pale light between them"),
 )
@@ -125,7 +127,7 @@ assert (WALL, FLOOR, PORTAL) == (0, 1, 2)
 GOBLIN = Species(
     "goblin", "g", (120, 180, 90), "a wiry goblin with a chipped knife",
     hp=KINDS["goblin"]["hp"], damage=KINDS["goblin"]["damage"],
-    regen=KINDS["goblin"]["regen"], memory=KINDS["goblin"]["memory"],
+    regen=KINDS["goblin"]["regen"], memory=KINDS["goblin"]["memory"], common=True,
 )
 
 
@@ -164,12 +166,16 @@ class _Palette:
 
     def of(self, table: dict, name: str, form: str, **traits) -> int:
         colour, look = table[name]
-        return self.add(Material(name, FORMS[form], vary(self.rng, colour, 8), form=form, look=look, **traits))
+        hard, heavy, keen = STONE.get(name, (1, 15, 0))
+        return self.add(Material(
+            name, FORMS[form], vary(self.rng, colour, 8), form=form, look=look, common=True,
+            hard=hard, heavy=heavy, keen=keen, burns=FUEL.get(name, 0), **traits,
+        ))
 
 
 def _imagine(seed: int, number: int) -> Nature:
-    key = derive(seed, "world", number)
-    rng = Rng(derive(key, "nature"))
+    world_key = derive(seed, "world", number)
+    rng = Rng(derive(world_key, "nature"))
     name, climate = _name(rng), pick(rng, CLIMATES)
     palette = _Palette(rng)
 
@@ -205,11 +211,11 @@ def _imagine(seed: int, number: int) -> Nature:
         ))
 
     if climate == "underground":
-        sight = rng.between(5, 8)
+        sight = rng.between(20, 40)  # the dark, more than the rock
     else:
-        sight = rng.between(5, 7) if rng.below(12) == 0 else rng.between(11, SIGHT)  # now and then, fog
+        sight = rng.between(9, 16) if rng.below(12) == 0 else rng.between(45, SIGHT)  # now and then, fog
     return _finish(Nature(
-        number=number, name=name, key=key, climate=climate, sight=sight,
+        number=number, name=name, key=world_key, climate=climate, sight=sight,
         regen=pick(rng, (5, 8, 8, 8, 8, 12, 16)),
         materials=tuple(palette.materials), biomes=tuple(biomes), species={"goblin": GOBLIN, **species},
         crowding=rng.between(1, 4), cliff=bedrock[0],
@@ -226,7 +232,8 @@ def _biome(rng: Rng, palette: _Palette, land: Land, rock: int, plants: dict[str,
         colour = palette.materials[rock].colour
         solid = palette.add(Material(
             f"{palette.materials[rock].name} masonry", FORMS["masonry"], vary(rng, colour, 6), walk=False, see=False,
-            form="masonry", look=f"an old wall of fitted {palette.materials[rock].name} blocks",
+            form="masonry", look=f"an old wall of fitted {palette.materials[rock].name} blocks", common=True,
+            hard=palette.materials[rock].hard, heavy=palette.materials[rock].heavy, keen=palette.materials[rock].keen,
         ))
     grows = []
     for codes, density in (

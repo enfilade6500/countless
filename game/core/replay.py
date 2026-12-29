@@ -6,9 +6,11 @@ from .game import Game
 
 
 def apply(game: Game, entry) -> list[dict]:
-    """Repeat one entry of a log: an action, None, or a debug command."""
+    """Repeat one entry of a log: an action, None, a debug command, or who the player is."""
     if entry is not None and entry[0] == "debug":
         return game.debug(*entry[1:])
+    if entry is not None and entry[0] == "begin":
+        return game.begin(entry[1])
     return game.step(entry)
 
 

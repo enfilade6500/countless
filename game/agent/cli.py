@@ -6,6 +6,7 @@ python -m game view                     look again without playing
 python -m game next                     for playtesting: jump to the next world
 python -m game prev                     and to the previous one
 python -m game look 20 14               describe a place from afar, or look ne 5; takes no turn
+python -m game character                your stats and skills; pack shows what you carry
 python -m game debug teleport 40 12     change the state directly
 python -m game play                     play in a loop, one action per line
 
@@ -16,10 +17,10 @@ import argparse
 import sys
 from pathlib import Path
 
-from game.core import BadSave, Game, IllegalAction, OldSave, load, observe, save
+from game.core import BACKGROUNDS, BadSave, Game, IllegalAction, OldSave, examine, load, observe, save
 from game.core.state import PLAYER_ID
 
-from .view import describe_all, look, parse_action, render
+from .view import character_sheet, describe_all, look, pack_list, parse_action, place, render, resolve
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -46,6 +47,7 @@ def _parser() -> argparse.ArgumentParser:
     new = commands.add_parser("new", parents=[shared], help="start a run")
     new.add_argument("--seed", type=int, required=True)
     new.add_argument("--force", action="store_true", help="replace the run already in the file")
+    new.add_argument("--background", choices=list(BACKGROUNDS), help="who you were before the first turn")
     new.set_defaults(run=_new)
 
     commands.add_parser("view", parents=[shared], help="show the run").set_defaults(run=_view)
@@ -54,6 +56,12 @@ def _parser() -> argparse.ArgumentParser:
     act.add_argument("actions", nargs="+", metavar="ACTION",
                      help='such as "move ne", "attack w", wait or "move e 5"')
     act.set_defaults(run=_act)
+
+    for word, show, help_ in (
+        ("character", character_sheet, "your stats and skills"), ("pack", pack_list, "what you carry"),
+    ):
+        sheet = commands.add_parser(word, parents=[shared], help=help_)
+        sheet.set_defaults(run=_sheet, show=show)
 
     look_at = commands.add_parser("look", parents=[shared], help="X Y | DIRECTION STEPS: describe a place from afar")
     look_at.add_argument("words", nargs=argparse.REMAINDER, metavar="...")
@@ -83,6 +91,8 @@ def _new(args) -> int:
     if args.save.exists() and not args.force:
         raise FileExistsError(f"{args.save} already holds a run; add --force to replace it")
     game = Game(args.seed)
+    if args.background:
+        game.begin(args.background)
     save(game, args.save)
     print(render(observe(game)))
     return 0
@@ -112,10 +122,11 @@ def play_plan(game: Game, plan: list[tuple]) -> tuple[list[str], str | None]:
     the first action was possible, that is an error.
     """
     told: list[str] = []
-    met = {c["id"] for c in observe(game)["creatures"]}
+    view = observe(game)
+    met = {c["id"] for c in _near(view)}
     for played, action in enumerate(plan):
         try:
-            game.step(action)
+            game.step(resolve(action, view))
         except IllegalAction as error:
             if played == 0:
                 raise
@@ -125,8 +136,13 @@ def play_plan(game: Game, plan: list[tuple]) -> tuple[list[str], str | None]:
         surprise = _surprise(action, view, met)
         if surprise and played + 1 < len(plan):
             return told, f"Stopped after {played + 1} of {len(plan)}: {surprise}."
-        met |= {c["id"] for c in view["creatures"]}
+        met |= {c["id"] for c in _near(view)}
     return told, None
+
+
+def _near(view: dict) -> list[dict]:
+    """The creatures that matter for the next few steps. One sees much further than that."""
+    return [c for c in view["creatures"] if max(abs(c["x"] - view["x"]), abs(c["y"] - view["y"])) <= 14]
 
 
 def _surprise(action: tuple, view: dict, met: set[int]) -> str | None:
@@ -140,9 +156,11 @@ def _surprise(action: tuple, view: dict, met: set[int]) -> str | None:
             return f"you are in another world, {event['name']}"
         if event["type"] == "harm":
             return f"the {event['material']} hurt you"
-    for creature in view["creatures"]:
+        if event["type"] == "gather" and event["at"] not in _still_there(view, event):
+            return f"you have gathered the {event['name']}"
+    for creature in _near(view):
         if creature["id"] not in met:
-            return f"a {creature['kind']} #{creature['id']} came into view"
+            return f"a {creature['kind']} #{creature['id']} came near"
     for event in view["events"]:
         if event["type"] == "notice":
             return f"the {event['kind']} #{event['id']} noticed you"
@@ -150,6 +168,12 @@ def _surprise(action: tuple, view: dict, met: set[int]) -> str | None:
         if event["type"] == "attack" and event["target"] == PLAYER_ID and action[0] != "attack":
             return f"the {event['kind']} #{event['id']} attacked you"
     return None
+
+
+def _still_there(view: dict, event: dict) -> list[tuple]:
+    """The place gathered from, if there is more of the same: soil does not run out."""
+    found = examine(view, *event["at"])["material"]
+    return [event["at"]] if found and found["name"] == event["name"] else []
 
 
 def _debug(args) -> int:
@@ -161,13 +185,19 @@ def _debug(args) -> int:
 
 
 def _look(args) -> int:
-    print(look(_wide_view(load(args.save)), args.words))
+    print(_look_from(load(args.save), args.words))
     return 0
 
 
-def _wide_view(game: Game) -> dict:
-    """Wide enough to look at places remembered from some way off."""
-    return observe(game, 129, 129)
+def _look_from(game: Game, words: list[str]) -> str:
+    """However far away the place is: the view is centred on it."""
+    x, y = place(observe(game, 1, 1), words)
+    return look(observe(game, 1, 1, (x, y)), x, y)
+
+
+def _sheet(args) -> int:
+    print(args.show(observe(load(args.save), 1, 1)))
+    return 0
 
 
 def _jump(args) -> int:
@@ -190,14 +220,17 @@ def _play(args) -> int:
     print(render(observe(game)))
     while True:
         try:
-            line = input('Action (or "next", "prev" world, "look 20 14", "quit"): ').strip()
+            line = input('Action (or "next", "prev" world, "look 20 14", "pack", "character", "quit"): ').strip()
         except (EOFError, KeyboardInterrupt):
             break
         if line in ("quit", "q"):
             break
         try:
             if line.split()[:1] == ["look"]:
-                print(look(_wide_view(game), line.split()[1:]))
+                print(_look_from(game, line.split()[1:]))
+                continue
+            if line in ("character", "pack"):
+                print({"character": character_sheet, "pack": pack_list}[line](observe(game, 1, 1)))
                 continue
             if line in ("next", "prev"):
                 game.debug("world", game.world.number + (1 if line == "next" else -1))

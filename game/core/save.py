@@ -5,11 +5,12 @@ import os
 from base64 import b64decode, b64encode
 from pathlib import Path
 
+from .character import Character
 from .game import Game
 from .rng import Rng
 from .state import Chunk, Creature, Player, World, cell_index
 
-FORMAT = 3  # raise this when the layout below, or the fingerprint, changes
+FORMAT = 4  # raise this when the layout below, or the fingerprint, changes
 
 
 class BadSave(ValueError):
@@ -30,6 +31,7 @@ def to_dict(game: Game) -> dict:
         "rng": game.rng.state,
         "next_id": game.next_id,
         "player": [p.x, p.y, p.hp, p.max_hp],
+        "character": game.character.as_list(),
         "last_events": [dict(event) for event in game.last_events],
         "world": game.world.number,
         "worlds": [_world_to_dict(world) for _, world in sorted(game.worlds.items())],
@@ -42,7 +44,6 @@ def _world_to_dict(world: World) -> dict:
         "number": world.number,
         "came_from": world.came_from,
         "left_at": world.left_at,
-        "learned": world.learned,
         "chunks": [
             {
                 "at": list(key),
@@ -50,6 +51,7 @@ def _world_to_dict(world: World) -> dict:
                 "seen": b64encode(chunk.seen).decode(),
                 "frozen_at": chunk.frozen_at,
                 "creatures": [c.as_list() for c in chunk.creatures_by_id()],
+                "piles": chunk.piles_in_order(),
             }
             for key, chunk in sorted(world.chunks.items())
         ],
@@ -79,6 +81,7 @@ def _build(data: dict) -> Game:
     game.rng = Rng(data["rng"])
     game.next_id = data["next_id"]
     game.player = Player(*data["player"])
+    game.character = Character.from_list(data["character"])
     # JSON turns tuples into lists, so turn them back.
     game.last_events = [
         {k: tuple(v) if isinstance(v, list) else v for k, v in event.items()}
@@ -97,11 +100,11 @@ def _build_world(data: dict) -> World:
     world = World(data["number"])
     world.came_from = data["came_from"] and tuple(data["came_from"])
     world.left_at = data["left_at"] and tuple(data["left_at"])
-    world.learned = data["learned"]
     for item in data["chunks"]:
         key = tuple(item["at"])
         chunk = Chunk(*key, b64decode(item["tiles"]), b64decode(item["seen"]), world.number)
         chunk.frozen_at = item["frozen_at"]
+        chunk.piles = {i: dict(pile) for i, pile in item["piles"]}
         for values in item["creatures"]:
             creature = Creature(*values)
             chunk.creatures[cell_index(creature.x, creature.y)] = creature

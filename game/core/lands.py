@@ -32,6 +32,18 @@ CRYSTALS = {
     "amethyst": ((146, 112, 178), "a cluster of purple amethyst; one can see through it"),
     "salt crystals": ((212, 204, 194), "great cubes of salt, half transparent"),
 }
+# What pieces of them are like: how hard, how heavy, and how fine an edge they take.
+STONE = {
+    "granite": (7, 27, 2), "basalt": (6, 30, 3), "limestone": (3, 25, 1), "sandstone": (4, 23, 1),
+    "slate": (4, 27, 4), "marble": (3, 27, 1), "gneiss": (6, 27, 2), "schist": (4, 27, 2), "chalk": (1, 22, 5),
+    "shale": (2, 24, 2), "rhyolite": (6, 25, 5), "quartzite": (7, 26, 6), "tuff": (2, 16, 1),
+    "conglomerate": (5, 25, 1), "serpentine": (3, 26, 3), "obsidian": (5, 24, 10),
+    "moonstone": (6, 25, 4), "bloodstone": (6, 26, 6), "star iron": (8, 78, 7),
+    "quartz crystals": (7, 13, 6), "amethyst": (7, 13, 5), "salt crystals": (2, 11, 0),
+}
+# Soils that burn, once dry.
+FUEL = {"peat": 6, "wet peat": 2, "leaf litter": 5, "needle litter": 7, "dry grass": 8, "moss": 3, "lichen": 3}
+
 VOLCANIC = ("basalt", "rhyolite", "tuff", "obsidian")
 
 # name: (colour, look). Those in ROUGH slow whoever walks there.
