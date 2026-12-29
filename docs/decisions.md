@@ -1,6 +1,6 @@
 # Decisions
 
-What was decided for the simulation core, and why. Phase 1 of the design proposal, December 2026.
+What was decided, and why. December 2026. Where the game is going is in `vision.md`.
 
 ## Changes to the design proposal
 
@@ -12,7 +12,7 @@ What was decided for the simulation core, and why. Phase 1 of the design proposa
 
 **Players see through `observe`.** It returns only what the player knows. The text view is drawn from that and is never given the game itself. One small leak is accepted: creature numbers are given out as chunks are generated, so they hint at how many creatures exist.
 
-**Reachability is guaranteed when a chunk is generated.** Every floor cell in a chunk connects to its centre, and neighbouring chunks agree on one open gate in the edge they share. So the whole world is connected, and nothing needs checking each turn. A rule that lets anyone build or dig would have to revisit this. The debug command that draws tiles may cut the world in two, and that is allowed.
+**Reachability is guaranteed when a chunk is generated.** Every cell one can walk on connects to its chunk's centre, and neighbouring chunks agree on one open gate in the edge they share. The way from each gate to the centre is free of harm. So the whole world is connected, and nothing needs checking each turn. A rule that lets anyone build or dig would have to revisit this. The debug command that draws tiles may cut the world in two, and that is allowed.
 
 **The benchmark came forward to phase 1.** See the figures below.
 
@@ -23,6 +23,24 @@ The 3 x 3 chunks around the player are active. All others are frozen: their crea
 When a chunk becomes active again it catches up in one go. Creatures heal exactly as much as they would have, forget the player, and wander inside their chunk for at most 64 steps. The cost does not depend on how long the player was away, and the randomness is the chunk's own, so the main sequence is not disturbed.
 
 The consequence is that nothing happens between frozen chunks: no migration, no distant battles. If the game design needs those, add a coarse simulation for them, not full turns.
+
+## Worlds
+
+**A world's nature is never stored.** `nature(seed, number)` in `worlds.py` works out its laws, materials, biomes and species, always the same for the same seed and number. A save holds only what happened there. So changing the lists or the order of rolls in `worlds.py` changes every world, also those in existing saves: raise the save format when you do.
+
+**World 0 is Home**, the plain caves with goblins. It is a known place to start from, and the place to test rules without a world's laws in the way. Scenarios are drawn there.
+
+**Any world has a number.** Portals lead to one picked from the seed and the portal's place, so a portal always leads to the same world. The gate, where one arrives, leads back to the portal last used to get there. Without such a history it leads onward. `("world", n)` is a debug command that jumps straight to a world, for playtesting; the text commands and the window use it for next and previous.
+
+**A world freezes when the player leaves**, chunk by chunk, and catches up like any other frozen chunk.
+
+**Properties carry the rules.** A material can block walking, block sight, be liquid, harm by an element, slow or mend. A species has a way of moving, elements it is immune to, senses, a temper, a reach, a speed and prey. Rules read these and never names. That is what lets a creature that cannot swim be escaped across water, or a hunter be led to its prey.
+
+**Names and glyphs give nothing away.** What a substance does is told only once the player has stood on it. That knowledge belongs to the world and is part of the state.
+
+**Difficulty is rolled, not fitted.** Each world leans mild or wild at random, each species strays from that, and nothing looks at the player or the world's number.
+
+**Slow ground takes two turns.** The turn counter then goes up by two in one step.
 
 ## Other choices
 
@@ -37,7 +55,6 @@ The consequence is that nothing happens between frozen chunks: no migration, no 
 ## Viewer
 
 - **It cannot leak what it is not given.** The drawing code receives the player's view as plain data, never the game. Playback can also show the full state, in other colours and under a banner.
-- **The view does not say which known walls are in sight**, so the window lights those that touch floor in sight. This is only a matter of looks.
 - **Moving into a creature attacks it.** A held key never starts an attack, and stops repeating when a creature comes into view or the player loses health.
 - **Held keys are repeated by the viewer, not by the system's key events.** Repeats are never queued, so the player stops when the key is released.
 - **The run is saved after every turn**, and again on leaving. A save rewrites the whole file, so when that becomes slow, saves are spaced out to a tenth of the time.
@@ -50,8 +67,8 @@ The consequence is that nothing happens between frozen chunks: no migration, no 
 These exist so that there is something to run. The game design should replace them freely:
 
 - the goblin, all combat numbers and healing rates (`rules.py`)
+- the lists and odds in `worlds.py`: they are a first draft to play with
 - eight-way movement, with diagonal steps between two walls allowed
-- cave-like terrain with only wall and floor
 - a world without edges
 - the look of the window: letters and shapes on coloured cells
 

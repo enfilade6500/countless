@@ -1,6 +1,6 @@
 # Countless
 
-A turn-based 2D open-world roguelike in Python. The rules run with no window, so a person, a script and an LLM drive the same game. The decisions behind the code are in `docs/decisions.md`; read it before changing the core.
+A turn-based 2D open-world roguelike in Python. The rules run with no window, so a person, a script and an LLM drive the same game. Where the game is going is in `docs/vision.md`; follow its design rules. The decisions behind the code are in `docs/decisions.md`; read it before changing the core.
 
 ## Layout
 
@@ -38,7 +38,10 @@ python -m game.view replay FILE      play back a save or a tests/replays file
 - Work done each turn must not grow with the explored world. Touch active chunks only.
 - Path-finding is the easiest way to lose speed. Use the shared distance map, not a search per creature.
 - Players of any kind, bots and LLMs included, decide from `observe(game)`, never from the full state.
-- Numbers that shape play live in `rules.py`.
+- Numbers that shape play live in `rules.py`, and what worlds are made of in `worlds.py`.
+- Rules act on properties of materials and species, never on their names or on a world's number.
+- `nature` and `generate` are pure functions of seed, world and place. Use whole numbers there, so that every machine makes the same worlds. Changing them changes the worlds in existing saves, so raise `FORMAT`.
+- Never scale anything to the player or to the world's number, and never let the player's view tell more than the player has found out.
 
 ## Rules for the viewer
 

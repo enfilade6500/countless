@@ -2,13 +2,15 @@
 
 A turn-based 2D open-world roguelike in Python whose rules run with no window open, so a person, a script and an LLM can all drive the same game.
 
-So far there is a world without edges, a player, one kind of creature, save and load, exact replays, a text view and a window. The setting, goals and most of the content are still to be designed.
+You start in a plain cave, standing on a portal. Beyond it are limitless generated worlds, each with its own laws, terrain, substances and creatures. Nothing is scaled to you, and nothing warns you. Characters, items, crafting and magic are still to come; see `docs/vision.md`.
 
 ## Play it
 
 Needs Python 3.11 or later.
 
 ```
+conda create -n countless -c conda-forge --override-channels python=3.13    # or any other environment
+conda activate countless
 pip install -e ".[dev]"
 python -m game new --seed 7
 python -m game play
@@ -18,8 +20,11 @@ Or one command at a time, which suits an LLM:
 
 ```
 python -m game act "move n" "move e 5"    # stops early if something happens
+python -m game act enter                   # step into the portal you stand on
 python -m game view
 ```
+
+To look at many worlds quickly, `python -m game next` and `python -m game prev` jump to the next and previous one.
 
 ## Play it in a window
 

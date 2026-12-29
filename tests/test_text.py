@@ -98,7 +98,7 @@ x grows east, y grows south
 Nearby: goblin #4 HP 6/6, hunting you (1 east, 1 north)
   You see a wiry goblin.
 Clear steps: n 1+, ne 0, e 1, se 1+, s 1+, sw 1+, w 1, nw 0
-Actions: wait; move n|s"""
+Actions: wait; move n|s"""  # noqa: E501
 
 
 def test_the_view_after_death():
