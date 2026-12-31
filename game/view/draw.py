@@ -14,7 +14,7 @@ from game.core.state import PLAYER_ID
 from . import figures, ink, panels, sheets, tiles
 from .ink import ACCENT, BAD, EDGE, GOOD, PANEL, TEXT, WHITE, font, in_middle, measure, panel, write
 from .layout import Layout, wrap
-from .tiles import BACKGROUND, MARGIN
+from .tiles import BACKGROUND
 
 
 @dataclass
@@ -79,9 +79,8 @@ def paint(surface: pg.Surface, layout: Layout, scene: Scene) -> None:
 
 def _map(surface, layout: Layout, scene: Scene) -> None:
     view, size = scene.view, layout.cell
-    # The view reaches MARGIN cells further than the window on every side.
     left, top = view["map"]["left"], view["map"]["top"]
-    origin = layout.cell_at(-MARGIN, -MARGIN)
+    origin = layout.cell_at(0, 0)
     tiles.draw(surface, view["map"], view["materials"], size, pg.Rect(layout.map), origin)
     if scene.full:
         _chunk_lines(surface, layout, left, top, origin)
@@ -103,10 +102,10 @@ def _map(surface, layout: Layout, scene: Scene) -> None:
 
 def _chunk_lines(surface, layout: Layout, left: int, top: int, origin: tuple[int, int]) -> None:
     x0, y0, width, height = layout.map
-    for column in range(-left % CHUNK, layout.columns + 2 * MARGIN, CHUNK):
+    for column in range(-left % CHUNK, layout.columns, CHUNK):
         x = origin[0] + column * layout.cell
         pg.draw.line(surface, ACCENT, (x, y0), (x, y0 + height))
-    for row in range(-top % CHUNK, layout.rows + 2 * MARGIN, CHUNK):
+    for row in range(-top % CHUNK, layout.rows, CHUNK):
         y = origin[1] + row * layout.cell
         pg.draw.line(surface, ACCENT, (x0, y), (x0 + width, y))
 

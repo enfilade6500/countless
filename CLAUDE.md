@@ -52,6 +52,7 @@ python -m game.view replay FILE      play back a save or a tests/replays file
 
 - It holds no rules. Playing, it draws from `observe` alone and acts through `Game.step`. The only `Game.debug` it uses is the playtest jump between worlds.
 - `session`, `playback`, `layout`, `look` and `pages` must not import pygame. Put decisions there or in `keys`, and test them without a window.
+- A material or item has one picture, drawn from its own properties alone. No variants, and nothing that depends on place or neighbours. A test holds this. Clear comes before beautiful.
 - Check a change to the look by painting to a file (`SDL_VIDEODRIVER=dummy`) at 640 x 480 and 1920 x 1080.
 
 ## When a feature is finished

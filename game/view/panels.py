@@ -120,7 +120,7 @@ def _materials(surface, layout: Layout, materials: list[dict], room: int, x: int
         write(surface, f"{len(materials) - room} more", right, y, size, DIM, 1)
     for i, material in enumerate(materials[:room], 1):
         middle = y + i * line + font(size).get_height() // 2
-        surface.blit(tiles.sample(material, line - 2, layout.cell), (x, middle - line // 2 + 1))
+        surface.blit(tiles.sample(material, line - 2), (x, middle - line // 2 + 1))
         text = x + line + layout.pad // 2
         effect = _effect(material)
         known = effect not in ("?", "in the way", "harmless")
@@ -201,9 +201,9 @@ def _fitting(tall: list[int], room: int) -> int:
 
 
 def _on_show(view: dict, creature: dict) -> bool:
-    known, more = view["map"], tiles.MARGIN
-    return (more <= creature["x"] - known["left"] < len(known["tiles"][0]) - more
-            and more <= creature["y"] - known["top"] < len(known["tiles"]) - more)
+    known = view["map"]
+    return (0 <= creature["x"] - known["left"] < len(known["tiles"][0])
+            and 0 <= creature["y"] - known["top"] < len(known["tiles"]))
 
 
 def log(surface, layout: Layout, scene) -> None:

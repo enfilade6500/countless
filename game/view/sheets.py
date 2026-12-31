@@ -73,7 +73,7 @@ def _pack(surface, layout: Layout, scene) -> None:
     for i, item in enumerate(items[first : first + room], first):
         if i == scene.row:
             row(surface, box.x, y, box.width, line, size)
-        icon = heaps.icon(*heaps.look_of(item), heaps.amount(item["count"]), line - 2)
+        icon = heaps.picture(*heaps.look_of(item), line - 2)
         surface.blit(icon, (box.x, y - (line - 2 - font(size).get_height()) // 2))
         weight = write(surface, pages.kg(item["weight"]), box.right, y, size, DIM, 1)
         x = box.x + line + pad // 2

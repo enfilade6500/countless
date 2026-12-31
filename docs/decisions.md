@@ -113,6 +113,9 @@ The consequence is that nothing happens between frozen chunks: no migration, no 
 - **The file may change while the window is open.** Turns played elsewhere are taken over. If both sides played on, the window's run moves to a new name. After a death, the old run is also kept under a new name.
 - **Playback goes back by replaying from a copy.** At most 32 copies are kept, at wider spacing for longer logs, and one more just before the last place jumped back to. Long jumps are spread over several frames.
 - **Text and cells grow with the window**, and `+` and `-` change them further. There is no animation.
+- **Clear comes before beautiful.** The map is a plain grid. A material, an item or a creature has one picture, made from its own properties alone: no variants, and nothing taken from its place or its neighbours. An earlier version blended the land into one painting; it was handsome and hard to read.
+- **The kind of picture tells what a thing is.** Ground fills its cell with calm marks. Rock and walls are raised blocks. What grows stands on a dark square that is the same everywhere. What lies about has a frame, and a folded corner if there are other things beneath. Creatures are letters on a black square.
+- **What is remembered is the same picture**, darker and greyer. A job in hand, wounds and moods are drawn over the picture.
 
 ## Placeholders
 
@@ -122,7 +125,7 @@ These exist so that there is something to run. The game design should replace th
 - the lists and odds in `lands.py`, `flora.py` and `fauna.py`: a draft to play with
 - eight-way movement, with diagonal steps between two walls allowed
 - a world without edges
-- the look of the window: letters and shapes on coloured cells
+- the look of the window
 
 ## Test kit
 

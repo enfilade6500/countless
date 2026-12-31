@@ -6,7 +6,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import numpy as np
 import pytest
 
 os.environ["SDL_VIDEODRIVER"] = "dummy"
@@ -21,7 +20,7 @@ from game.core.save import FORMAT  # noqa: E402
 from game.core.state import DIRECTIONS  # noqa: E402
 from game.core.worlds import nature  # noqa: E402
 from game.testkit.bots import WalkerBot  # noqa: E402
-from game.view import draw, figures, heaps, keys, land, look, pages, panels, plants, sheets, textures, tiles, window  # noqa: E402
+from game.view import canvas, draw, figures, grounds, heaps, keys, look, pages, panels, plants, sheets, tiles, window  # noqa: E402
 from game.view.__main__ import main  # noqa: E402
 from game.view.keys import CLOSE, Held, danger, intent, look_command, play_command, replay_command  # noqa: E402
 from game.view.layout import ZOOMS, arrange, wrap  # noqa: E402
@@ -705,34 +704,35 @@ def test_what_a_material_does_is_shown_only_once_known(path, pygame_ready):
 
 def test_every_world_is_legible():
     """Ground stays darker than rock of the same colour, and a creature's letter is lighter than any ground."""
-    letters, grounds = [], []
+    letters, soils = [], []
     for number in range(300):
         for m in nature(7, number).materials:
-            light = textures.brightness(land.tones(m.form)(m.colour))
+            light = canvas.brightness(grounds.tone(m.form, m.name, m.colour))
             if m.form in ("ground", "rough"):
-                grounds.append(light)
-                assert light < textures.brightness(textures.rock_tone(m.colour)) - 20
-        letters += [textures.brightness(figures.ink_of(s.colour)) for s in nature(7, number).species.values()]
-    assert min(letters) > max(grounds) + 10
+                soils.append(light)
+                assert light < canvas.brightness(canvas.rock_tone(m.colour)) - 20
+        letters += [canvas.brightness(figures.ink_of(s.colour)) for s in nature(7, number).species.values()]
+    assert min(letters) > max(soils) + 10
     # And darker stays darker: snow is not made to look like peat.
-    assert textures.brightness(textures.ground_tone((210, 215, 222))) > 2 * textures.brightness(
-        textures.ground_tone((58, 46, 38)))
+    assert canvas.brightness(canvas.ground_tone((210, 215, 222))) > 2 * canvas.brightness(
+        canvas.ground_tone((58, 46, 38)))
 
 
-def test_every_ground_and_rock_has_a_grain_of_its_own():
+def test_every_ground_and_rock_has_marks_of_its_own():
     for name in (*GROUNDS, *ROUGH):
-        assert any(word in name for word, _ in textures.GRAINS), name
-    assert set(textures.ROCKS) == {*ROCKS, *STRANGE_ROCKS}
+        assert any(word in name for word, _ in grounds.MARKS), name
+    assert set(grounds.ROCKS) == {*ROCKS, *STRANGE_ROCKS}
 
 
 def picture(rows: list[str], materials: dict, size: int = 24):
     """What `tiles` paints for a map drawn as letters."""
-    wide, side = len(rows[0]) + 2 * tiles.MARGIN, " " * tiles.MARGIN
-    empty = [" " * wide] * tiles.MARGIN
-    known = {"left": 0, "top": 0, "tiles": [*empty, *(side + row + side for row in rows), *empty]}
     surface = pg.Surface((len(rows[0]) * size, len(rows) * size))
-    tiles.draw(surface, known, materials, size, surface.get_rect(), (-tiles.MARGIN * size,) * 2)
+    tiles.draw(surface, {"left": 0, "top": 0, "tiles": rows}, materials, size, surface.get_rect(), (0, 0))
     return surface
+
+
+def cell(surface, x: int, y: int, size: int = 24) -> bytes:
+    return pg.image.tobytes(surface.subsurface((x * size, y * size, size, size)), "RGB")
 
 
 def material(name="thing", form="ground", colour=(120, 120, 120), accent=None, look="") -> dict:
@@ -746,30 +746,92 @@ def test_every_form_can_be_drawn_and_told_apart(pygame_ready):
         things = {"A": material("soil"), "B": material("thing", form)}
         for rows in (["AAA", "ABA", "AAA"], ["aaa", "aba", "aaa"]):
             seen.add(pg.image.tobytes(picture(rows, things), "RGB"))
-        assert tiles.sample(things["B"], 20, 24).get_size() == (20, 20)
+        assert tiles.sample(things["B"], 20).get_size() == (20, 20)
     assert len(seen) == 2 * len(FORMS)
 
 
 @pytest.mark.parametrize("form", sorted(plants.STANDING - {"portal", "crystal"}))
 def test_species_of_one_form_differ_in_shape(form, pygame_ready):
-    keys_ = [plants.key_of(material(name, form, accent=(90, 90, 90))) for name in ("first", "second")]
-    one, other = (pg.image.tobytes(plants.picture(key, 0, 40), "RGBA") for key in keys_)
-    assert one != other
-    assert one == pg.image.tobytes(plants.picture(keys_[0], 0, 40), "RGBA")
-    assert one != pg.image.tobytes(plants.picture(keys_[0], 1, 40), "RGBA")  # nor are two of a kind alike
+    looks = {tiles.picture(tiles.key_of(material(f"kind {i}", form, accent=(90, 90, 90))), 40).tobytes()
+             for i in range(8)}
+    assert len(looks) >= 4
 
 
-def test_the_middle_of_a_cell_shows_what_is_there(pygame_ready):
-    """Borders wander, but never so far that a wall seems open or a floor seems shut."""
-    size, things = 24, {"A": material("clay", colour=(60, 60, 60)), "B": material("x", "rock", (250, 250, 250))}
-    rows = ["".join("AB"[tiles.textures.seed_of(x, y) % 3 == 0] for x in range(24)) for y in range(20)]
-    surface = picture(rows, things, size)
-    floor, wall = [], []
-    for y, row in enumerate(rows[:-1]):
+@pytest.mark.parametrize("size", [7, 24, 28])
+def test_a_thing_looks_the_same_wherever_it_is(size, pygame_ready):
+    """No variants, and nothing taken from the neighbours: the first rule of these pictures."""
+    things = {chr(65 + i): material(form, form, accent=(200, 90, 90)) for i, form in enumerate(FORMS)}
+    letters = "".join(things)
+    rows = ["".join((letters + letters.lower() + " ")[canvas.seed_of(x, y) % (2 * len(letters) + 1)]
+                    for x in range(40)) for y in range(30)]
+    surface, looks = picture(rows, things, size), {}
+    for y, row in enumerate(rows):
         for x, letter in enumerate(row):
-            light = textures.brightness(surface.get_at((x * size + size // 2, y * size + size // 2)))
-            (wall if letter == "B" else floor).append(light)
-    assert max(floor) < 78 < 85 < min(wall)
+            looks.setdefault(letter, set()).add(cell(surface, x, y, size))
+    assert len(looks) == 2 * len(letters) + 1
+    assert all(len(seen) == 1 for seen in looks.values())
+    for letter, thing in things.items():
+        assert looks[letter] == {pg.image.tobytes(tiles.sample(thing, size), "RGB")}  # and in lists too
+
+
+@pytest.mark.parametrize("number, zoom", [(0, 0), (2, 0), (14, 0), (2, ZOOMS[0])])
+def test_the_map_is_a_plain_grid_in_real_worlds(number, zoom, path, pygame_ready):
+    screen = PlayScreen(Session.start(7, path))
+    if number:
+        screen.session.debug("world", number)
+    screen.zoom = zoom
+    bot = WalkerBot(3)
+    for _ in range(25):
+        screen.session.step(bot(screen.session.view))
+    pixels(screen)
+    layout, looks = screen.layout, {}
+    known, size = screen.scene(layout.columns, layout.rows).view, layout.cell
+    surface = pg.Surface(layout.map[2:])
+    tiles.draw(surface, known["map"], known["materials"], size, surface.get_rect(), layout.cell_at(0, 0))
+    for y, row in enumerate(known["map"]["tiles"]):
+        for x, letter in enumerate(row):
+            rect = pg.Rect(layout.cell_at(x, y), (size, size))
+            if surface.get_rect().contains(rect):
+                looks.setdefault(letter, set()).add(pg.image.tobytes(surface.subsurface(rect), "RGB"))
+    assert len(looks) > 4 and all(len(seen) == 1 for seen in looks.values())
+
+
+def test_things_of_one_world_can_be_told_apart(pygame_ready):
+    """Only two species of one form may, rarely, come out nearly alike."""
+    twins = []
+    for number in range(100):
+        looks = [(m, tiles.picture(tiles.key_of(vars_of(m)), 28).astype(int)) for m in nature(7, number).materials]
+        for i, (m, one) in enumerate(looks):
+            for n, other in looks[:i]:
+                if abs(one - other).mean() < 3:
+                    assert m.form == n.form and m.form in plants.STANDING, (number, m.name, n.name)
+                    twins.append((number, m.name, n.name))
+    assert len(twins) <= 2, twins
+
+
+def vars_of(m) -> dict:
+    return {"name": m.name, "form": m.form, "colour": m.colour, "accent": m.accent, "look": m.look}
+
+
+def test_a_creature_and_a_heap_look_the_same_on_any_ground(pygame_ready):
+    creature = {"mood": "hunting", "colour": (120, 120, 120), "glyph": "r", "hp": 1, "max_hp": 2}
+    log = {"form": "conifer", "colour": (60, 90, 60), "accent": (100, 80, 60), "count": 1}
+    for size in (7, 28):
+        looks = [set(), set(), set(), set()]
+        for ground in ((0, 0, 0), (90, 140, 60), (250, 250, 250)):
+            for i, paint in enumerate((
+                lambda surface, rect: figures.creature(surface, rect, creature | {"mood": "unaware"}),
+                lambda surface, rect: figures.player(surface, rect, True),
+                lambda surface, rect: figures.pile(surface, rect, [log]),
+                lambda surface, rect: figures.pile(surface, rect, [log | {"count": 50}]),
+            )):
+                surface = pg.Surface((60, 60))
+                surface.fill(ground)
+                rect = pg.Rect(20, 20, size, size)
+                paint(surface, rect)
+                looks[i].add(pg.image.tobytes(surface.subsurface(rect), "RGB"))
+        assert [len(seen) for seen in looks] == [1, 1, 1, 1]
+        assert looks[2] == looks[3]  # however many there are
 
 
 def test_what_is_remembered_is_darker_but_readable(pygame_ready):
@@ -777,68 +839,24 @@ def test_what_is_remembered_is_darker_but_readable(pygame_ready):
     seen, kept = picture(["AABB"] * 4, things), picture(["aabb"] * 4, things)
 
     def light(surface, cell):
-        return textures.brightness(pg.transform.average_color(surface, (cell * 24, 24, 24, 24)))
+        return canvas.brightness(pg.transform.average_color(surface, (cell * 24, 24, 24, 24)))
 
     for cell in (0, 3):
         assert light(kept, cell) < 0.75 * light(seen, cell)
     assert light(kept, 3) > 1.3 * light(kept, 0)
 
 
-@pytest.mark.parametrize("number, zoom", [(14, 0), (2, ZOOMS[0])])
-def test_the_land_looks_the_same_however_one_came_there(number, zoom, path, pygame_ready):
-    """Blocks are painted again only in part, and only where they show, which must not leave seams."""
-    screen = PlayScreen(Session.start(7, path))
-    screen.session.debug("world", number)
-    screen.zoom = zoom
-    bot = WalkerBot(3)
-    for _ in range(25):
-        screen.session.step(bot(screen.session.view))
-        walked = pixels(screen)
-    tiles.forget()
-    fresh = pixels(screen)
-    assert max(abs(a - b) for a, b in zip(walked, fresh, strict=True)) <= 24
-
-
-def test_parts_cover_what_changed_and_little_else():
-    marked = np.zeros((16, 16), bool)
-    assert tiles._parts(marked) == []
-    marked[1:3, 2:5] = marked[12:15, 9:14] = marked[13, 1] = True
-    parts = tiles._parts(marked)
-    covered = np.zeros_like(marked)
-    for x, y, wide, high in parts:
-        assert not covered[y : y + high, x : x + wide].any()
-        covered[y : y + high, x : x + wide] = True
-    assert covered[marked].all() and covered.sum() < 60 < 14 * 13 and len(parts) > 1
-
-
-def test_what_is_remembered_keeps_its_look_from_frame_to_frame(pygame_ready):
+def test_a_part_of_the_map_shows_the_same_as_the_whole(pygame_ready):
     things = {"A": material("clay", colour=(150, 120, 90)), "B": material("x", "rock", (190, 180, 160))}
     rows = ["aAbb", "aabB", "AAaa", " aab"]
-    first = pg.image.tobytes(picture(rows, things), "RGB")
-    for _ in range(4):
-        picture(["Abba", "a bb", "BAAa", "bbaa"], things)  # on the same scratch sheet
-        assert pg.image.tobytes(picture(rows, things), "RGB") == first
-
-
-def test_the_map_does_not_depend_on_the_window_around_it(pygame_ready):
-    things = {"A": material("clay", colour=(150, 120, 90)), "B": material("x", "rock", (190, 180, 160))}
-    rows = ["aAbb", "aabB", "AAaa", " aab"]
-    alone, size, more = picture(rows, things), 24, tiles.MARGIN
-    empty = [" " * (4 + 2 * more)] * more
-    known = {"left": 0, "top": 0, "tiles": [*empty, *(f"{' ' * more}{row}{' ' * more}" for row in rows), *empty]}
+    whole, known = picture(rows, things), {"left": 0, "top": 0, "tiles": rows}
     window_ = pg.Surface((150, 130))
-    area = pg.Rect(7, 11, 96, 96)
-    tiles.draw(window_, known, things, size, area, (7 - more * size, 11 - more * size))
-    assert pg.image.tobytes(window_.subsurface(area).copy(), "RGB") == pg.image.tobytes(alone, "RGB")
-
-
-def test_painting_again_is_not_working_again(path, pygame_ready, monkeypatch):
-    screen = PlayScreen(Session.start(7, path))
-    screen.session.debug("world", 3)
-    first = pixels(screen)
-    assert len(tiles._blocks.kept) < 60
-    monkeypatch.setattr(tiles, "_paint", lambda *args: 1 / 0)
-    assert pixels(screen) == first
+    window_.fill((1, 2, 3))
+    area = pg.Rect(7, 11, 61, 52)
+    tiles.draw(window_, known, things, 24, area, (7 - 30, 11 - 25))
+    assert (pg.image.tobytes(window_.subsurface(area), "RGB")
+            == pg.image.tobytes(whole.subsurface((30, 25, 61, 52)), "RGB"))
+    assert window_.get_at((6, 20))[:3] == window_.get_at((68, 20))[:3] == window_.get_at((30, 63))[:3] == (1, 2, 3)
 
 
 def test_moods_look_different(pygame_ready):
@@ -905,7 +923,7 @@ def test_the_eye_goes_anywhere_and_the_map_follows(path, pygame_ready):
     for _ in range(20):
         screen.key_down(pg.K_l, "L", pg.KMOD_LSHIFT, 0.0)
         scene = screen.scene(columns, rows)
-        across = scene.look["x"] - scene.view["map"]["left"] - tiles.MARGIN
+        across = scene.look["x"] - scene.view["map"]["left"]
         assert 0 < across < columns - 1  # always on the map
     assert (screen.cursor.x, screen.cursor.y) == (16 + 15 + 2500, 16 + 15)
     assert scene.look["where"] == "2515 steps away: 2515 east, 15 south"
@@ -913,7 +931,7 @@ def test_the_eye_goes_anywhere_and_the_map_follows(path, pygame_ready):
     pixels(screen)
     screen.key_down(pg.K_HOME, "", 0, 0.0)
     scene = screen.scene(columns, rows)
-    assert scene.look["where"] == "Here" and scene.view["map"]["left"] == 16 - columns // 2 - tiles.MARGIN
+    assert scene.look["where"] == "Here" and scene.view["map"]["left"] == 16 - columns // 2
     screen.key_down(pg.K_a, "a", 0, 0.0)
     assert screen.cursor.stride == 1
 
@@ -1260,11 +1278,12 @@ def test_danger_closes_the_pack(path):
 
 
 def test_things_on_the_ground_can_be_told_apart(pygame_ready):
-    seen = {pg.image.tobytes(heaps.picture(form, (120, 120, 120), None, 1, 28), "RGBA")
+    seen = {pg.image.tobytes(heaps.picture(form, (120, 120, 120), None, 28), "RGB")
             for form in ("broadleaf", "rock", "crystal", "ground", "rough", "shrub", "fungus")}
     assert len(seen) == 7
-    one, many = (heaps.picture("rock", (120, 120, 120), None, heaps.amount(n), 28) for n in (1, 20))
-    assert many.get_bounding_rect().height > one.get_bounding_rect().height
+    alone, more = (pg.image.tobytes(heaps.picture("rock", (120, 120, 120), None, 28, more), "RGB")
+                   for more in (False, True))
+    assert alone != more  # a folded corner tells of other things beneath
 
 
 def test_the_pack_and_the_character_during_a_playback(path, pygame_ready):
@@ -1310,8 +1329,7 @@ def test_the_help_fits_a_small_window_on_a_few_pages(path, pygame_ready):
 def test_drawing_is_given_no_game(path):
     view = PlayScreen(Session.start(1, path)).scene(21, 21).view
     json.dumps(view)  # plain data all the way down
-    more = 2 * tiles.MARGIN  # read, but not shown, so that the land at the edge is drawn as it will stay
-    assert (len(view["map"]["rows"][0]), len(view["map"]["rows"])) == (21 + more, 21 + more)
+    assert (len(view["map"]["rows"][0]), len(view["map"]["rows"])) == (21, 21)
 
 
 @pytest.mark.parametrize("size", [(1, 1), (300, 200), (640, 480), (1920, 1080)])

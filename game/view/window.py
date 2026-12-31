@@ -16,7 +16,6 @@ from .look import LEAP, STRIDES, Cursor, describe
 from .pages import CHOICES, NOBODY, sentence
 from .playback import Playback, full_view
 from .session import Session, new_seed
-from .tiles import MARGIN
 
 POLL = 0.5  # seconds between looks at the run's file, which another program may write
 
@@ -128,7 +127,7 @@ class Screen:
         """What is known of the cell under the mouse, or else under the cursor."""
         under = self.mouse and not self.sheet and self.layout.cell_under(*self.mouse)
         if under:
-            x, y = view["map"]["left"] + MARGIN + under[0], view["map"]["top"] + MARGIN + under[1]
+            x, y = view["map"]["left"] + under[0], view["map"]["top"] + under[1]
         elif self.cursor:
             x, y = self.cursor.x, self.cursor.y
         else:
@@ -155,7 +154,7 @@ class Screen:
     def shown(self, columns: int, rows: int) -> dict:
         """The view for a map of this size: around the player, or wherever the eye has gone."""
         at = self.cursor.follow((max(0, columns // 2 - 1), max(0, rows // 2 - 1))) if self.cursor else None
-        return self.view(columns + 2 * MARGIN, rows + 2 * MARGIN, at)
+        return self.view(columns, rows, at)
 
     def look_hint(self) -> list[str]:
         stride = self.cursor.stride
